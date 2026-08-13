@@ -1,0 +1,18 @@
+{
+  "name": "daily-work-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daily work tracker with a scheduled Telegram report. Vercel build, with the original Google Apps Script build kept in src/.",
+  "scripts": {
+    "build": "npm run build:ui && npm run build:demo",
+    "build:demo": "node tools/build-demo.cjs",
+    "build:ui": "node tools/build-vercel-ui.js",
+    "dev": "node tools/dev-server.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:appsscript": "node tools/verify-report.cjs && node tools/verify-scheduler.cjs && node tools/verify-crud.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "type": "module"
+}

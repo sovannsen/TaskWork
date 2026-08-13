@@ -1,0 +1,28 @@
+# clasp credentials — these are login tokens, never commit them
+.clasprc.json
+*.clasprc.json
+
+# Never commit a bot token or an exported backup of real task data
+secrets.json
+*.secret
+backup*.json
+my-backup*.json
+
+# Editor and OS noise
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+
+# Browser screenshots from the demo smoke test — regenerate with tools/build-demo.js
+demo/*.png
+
+# Screenshots from the browser smoke tests
+public/*.png
+
+# Local environment
+.env
+.env.local
+.vercel

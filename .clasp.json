@@ -1,0 +1,10 @@
+{
+  "scriptId": "PASTE_YOUR_SCRIPT_ID_HERE",
+  "rootDir": "src",
+  "fileExtension": "gs",
+  "filePushOrder": [
+    "src/Constants.gs",
+    "src/Util.gs",
+    "src/Store.gs"
+  ]
+}

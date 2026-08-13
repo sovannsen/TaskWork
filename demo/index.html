@@ -1,0 +1,3142 @@
+<title>Daily Work Tracker</title>
+<!--
+  Index.html — the whole web UI in one file, served by doGet().
+
+  Kept as a single file on purpose: it is one thing to paste into the Apps
+  Script editor rather than three. All CSS and JavaScript are inline.
+
+  The page talks to the server with google.script.run. Every call goes through
+  callServer(), which shows the saving indicator and surfaces failures, so the
+  UI never claims something saved when it did not.
+-->
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --card: #ffffff;
+    --text: #1b1f24;
+    --muted: #6b7280;
+    --line: #e3e6ea;
+    --accent: #2563eb;
+    --accent-soft: #eff4ff;
+    --danger: #dc2626;
+    --warn: #d97706;
+    --ok: #16a34a;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .1);
+    --radius: 12px;
+  }
+
+  /* Dark palette. Declared twice on purpose: once for "follow the device"
+     (the common case), once for a host that stamps an explicit theme on the
+     root element. Only the tokens change — no component styles live in here,
+     so neither theme can end up with the other theme's text colour. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #15171c;
+      --card: #1e2127;
+      --text: #e6e8eb;
+      --muted: #9aa1ab;
+      --line: #2c3038;
+      --accent: #5b8cff;
+      --accent-soft: #1e2a44;
+      --danger: #f16a6a;
+      --warn: #e0a044;
+      --ok: #4ec27a;
+      --shadow: none;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #15171c;
+    --card: #1e2127;
+    --text: #e6e8eb;
+    --muted: #9aa1ab;
+    --line: #2c3038;
+    --accent: #5b8cff;
+    --accent-soft: #1e2a44;
+    --danger: #f16a6a;
+    --warn: #e0a044;
+    --ok: #4ec27a;
+    --shadow: none;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    padding-bottom: 60px;
+  }
+
+  .wrap { max-width: 720px; margin: 0 auto; padding: 12px; }
+
+  /* ---------- header + tabs ---------- */
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 6px 2px 12px; }
+  h1 { font-size: 19px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+  .today { color: var(--muted); font-size: 13px; white-space: nowrap; }
+
+  .tabs { display: flex; gap: 4px; background: var(--card); padding: 4px; border-radius: 10px; margin-bottom: 12px; box-shadow: var(--shadow); }
+  .tabs button {
+    flex: 1; border: 0; background: transparent; color: var(--muted);
+    padding: 9px 6px; border-radius: 7px; font-size: 14px; font-weight: 550; cursor: pointer; font-family: inherit;
+  }
+  .tabs button.on { background: var(--accent-soft); color: var(--accent); }
+
+  .panel { display: none; }
+  .panel.on { display: block; }
+
+  /* ---------- inputs ---------- */
+  input[type=text], input[type=date], input[type=time], input[type=number], textarea, select {
+    font: inherit; color: var(--text); background: var(--card);
+    border: 1px solid var(--line); border-radius: 9px; padding: 10px 11px; width: 100%;
+  }
+  input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+  textarea { resize: vertical; min-height: 74px; }
+  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 5px; font-weight: 550; }
+
+  button.btn {
+    font: inherit; font-weight: 550; cursor: pointer; border-radius: 9px;
+    padding: 10px 14px; border: 1px solid var(--line); background: var(--card); color: var(--text);
+  }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn.danger { color: var(--danger); border-color: var(--line); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.btn.small { padding: 6px 10px; font-size: 13px; }
+
+  .row { display: flex; gap: 8px; }
+  .row > * { min-width: 0; }
+  .grow { flex: 1; }
+  .stack > * + * { margin-top: 12px; }
+
+  /* ---------- quick add ---------- */
+  .quickadd { display: flex; gap: 8px; margin-bottom: 10px; }
+  .quickadd input[type=text] { flex: 1; }
+  .quickadd input[type=date] { width: 148px; flex: none; }
+  @media (max-width: 560px) {
+    .quickadd { flex-wrap: wrap; }
+    .quickadd input[type=text] { flex: 1 1 100%; }
+    .quickadd input[type=date] { flex: 1; width: auto; }
+  }
+
+  /* ---------- counters ---------- */
+  .counters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .counter {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 6px; text-align: center; cursor: pointer; box-shadow: var(--shadow);
+  }
+  .counter.on { border-color: var(--accent); background: var(--accent-soft); }
+  .counter .n { font-size: 20px; font-weight: 680; line-height: 1.1; }
+  .counter .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .counter.overdue .n { color: var(--danger); }
+  .counter.soon .n { color: var(--warn); }
+
+  /* ---------- task cards ---------- */
+  .group-title {
+    font-size: 12px; font-weight: 680; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 18px 2px 8px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-left: 4px solid transparent;
+    border-radius: var(--radius); padding: 12px 13px; margin-bottom: 8px; cursor: pointer; box-shadow: var(--shadow);
+  }
+  .card.due-soon { border-left-color: var(--warn); }
+  .card.due-now { border-left-color: var(--danger); }
+  .card.is-done { opacity: .62; }
+  .card.is-done .title { text-decoration: line-through; }
+
+  .card-head { display: flex; align-items: flex-start; gap: 9px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-top: 7px; }
+  .dot.progress { background: var(--accent); }
+  .dot.hold { background: var(--warn); }
+  .dot.pending { background: var(--muted); }
+  .dot.done { background: var(--ok); }
+  .title { font-weight: 600; flex: 1; word-break: break-word; }
+
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; padding-left: 18px; }
+  .chip {
+    font-size: 11.5px; padding: 2px 8px; border-radius: 20px;
+    background: var(--bg); color: var(--muted); border: 1px solid var(--line); white-space: nowrap;
+  }
+  .chip.red { color: var(--danger); border-color: var(--danger); }
+  .chip.amber { color: var(--warn); border-color: var(--warn); }
+  .note { font-size: 13.5px; color: var(--muted); margin-top: 8px; padding-left: 18px; white-space: pre-wrap; word-break: break-word; }
+
+  .empty { text-align: center; color: var(--muted); padding: 42px 16px; font-size: 14px; }
+
+  /* ---------- editor sheet ---------- */
+  .backdrop {
+    position: fixed; inset: 0; background: rgba(12, 16, 22, .45);
+    display: none; align-items: flex-end; justify-content: center; z-index: 40;
+  }
+  .backdrop.on { display: flex; }
+  .sheet {
+    background: var(--bg); width: 100%; max-width: 720px; max-height: 92vh; overflow-y: auto;
+    border-radius: 16px 16px 0 0; padding: 16px 14px calc(16px + env(safe-area-inset-bottom));
+  }
+  @media (min-width: 640px) {
+    .backdrop { align-items: center; }
+    .sheet { border-radius: 16px; max-height: 88vh; }
+  }
+  .sheet h2 { font-size: 16px; margin: 0 0 14px; }
+  .sheet-actions { display: flex; gap: 8px; margin-top: 16px; }
+
+  .shortcuts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .sub-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .sub-row input[type=text] { flex: 1; }
+  .icon-btn { border: 1px solid var(--line); background: var(--card); color: var(--muted); border-radius: 8px; width: 36px; height: 38px; flex: none; cursor: pointer; font-size: 16px; font-family: inherit; }
+  .checkwrap { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .checkwrap input { width: 17px; height: 17px; flex: none; accent-color: var(--accent); }
+
+  .history { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .history-item { font-size: 13px; padding: 7px 0; border-bottom: 1px dashed var(--line); }
+  .history-item .when { color: var(--muted); font-size: 11.5px; }
+  .history-item .from { color: var(--muted); text-decoration: line-through; }
+
+  /* ---------- report + settings ---------- */
+  pre.preview {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 13px; white-space: pre-wrap; word-break: break-word;
+    font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin: 0; max-height: 46vh; overflow-y: auto;
+  }
+  .section { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; box-shadow: var(--shadow); }
+  .section h3 { font-size: 14px; margin: 0 0 12px; }
+  .hint { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+
+  .log { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .log-row { display: flex; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .log-row:last-child { border-bottom: 0; }
+  .log-when { color: var(--muted); white-space: nowrap; }
+  .log-what { flex: 1; word-break: break-word; }
+  .ok-text { color: var(--ok); }
+  .bad-text { color: var(--danger); }
+  .warn-text { color: var(--warn); }
+
+  .health { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  /* ---------- indicators ---------- */
+  #saveState {
+    position: fixed; top: 10px; right: 10px; z-index: 60;
+    background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+    padding: 6px 13px; font-size: 12.5px; box-shadow: var(--shadow);
+    opacity: 0; transform: translateY(-6px); transition: opacity .18s, transform .18s; pointer-events: none;
+  }
+  #saveState.show { opacity: 1; transform: none; }
+  #saveState.error { border-color: var(--danger); color: var(--danger); pointer-events: auto; max-width: 90vw; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 20px); z-index: 60;
+    background: #22262d; color: #fff; border-radius: 10px; padding: 11px 15px; font-size: 13.5px;
+    display: flex; align-items: center; gap: 14px; opacity: 0; transition: opacity .18s, transform .18s;
+    pointer-events: none; max-width: calc(100vw - 24px);
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  #toast button { background: transparent; border: 0; color: #7fb0ff; font: inherit; font-weight: 650; cursor: pointer; padding: 0; }
+
+  .kbd-hint { text-align: center; color: var(--muted); font-size: 11.5px; margin-top: 18px; }
+  @media (max-width: 640px) { .kbd-hint { display: none; } }
+
+  .preview-note {
+    background: var(--accent-soft); border: 1px solid var(--accent);
+    border-radius: var(--radius); padding: 11px 13px; margin-bottom: 12px;
+    font-size: 13px; color: var(--text); box-shadow: var(--shadow);
+  }
+  .preview-note strong { font-weight: 650; }
+  .preview-note p { margin: 0; }
+  .preview-note p + p { margin-top: 6px; color: var(--muted); }
+  .preview-note button {
+    font: inherit; font-size: 12.5px; color: var(--accent); background: transparent;
+    border: 0; padding: 0; cursor: pointer; text-decoration: underline;
+  }
+</style>
+
+<div id="saveState"></div>
+
+<div class="wrap">
+  <div class="preview-note">
+    <p><strong>This is a preview.</strong> Everything works — add tasks, edit them, drag through the tabs, watch the report build itself. It runs entirely in this page.</p>
+    <p>Nothing is sent to Telegram and nothing is saved to a Google Sheet; your changes live in this browser only. Follow SETUP.md to run the real thing. <button onclick="demoReset_()">Reset the example data</button></p>
+  </div>
+  <header>
+    <h1>Daily Work Tracker</h1>
+    <div class="today" id="todayLabel"></div>
+  </header>
+
+  <div class="tabs">
+    <button id="tab-tasks" class="on" onclick="showTab('tasks')">Tasks</button>
+    <button id="tab-report" onclick="showTab('report')">Report</button>
+    <button id="tab-settings" onclick="showTab('settings')">Settings</button>
+  </div>
+
+  <!-- ============================ TASKS ============================ -->
+  <section id="panel-tasks" class="panel on">
+    <div class="quickadd">
+      <input type="text" id="quickTitle" placeholder="Add a task, then press Enter" autocomplete="off">
+      <input type="date" id="quickDate" title="Optional deadline">
+      <button class="btn primary" onclick="quickAdd()">Add</button>
+    </div>
+
+    <div class="row" style="margin-bottom:12px">
+      <input type="text" id="search" class="grow" placeholder="Search tasks" autocomplete="off" oninput="onSearch(this.value)">
+      <button class="btn small" id="groupBtn" onclick="toggleGrouping()">By status</button>
+    </div>
+
+    <div class="counters" id="counters"></div>
+    <div id="taskList"></div>
+  </section>
+
+  <!-- ============================ REPORT ============================ -->
+  <section id="panel-report" class="panel">
+    <div class="section">
+      <div class="stack">
+        <div>
+          <label for="reportHeading">Heading</label>
+          <input type="text" id="reportHeading" oninput="schedulePreview()">
+        </div>
+        <label class="checkwrap">
+          <input type="checkbox" id="reportIncludeDone" onchange="schedulePreview()">
+          Include completed tasks
+        </label>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>Preview <span id="previewMeta" class="hint" style="font-weight:400"></span></h3>
+      <pre class="preview" id="preview">Loading…</pre>
+      <div class="row" style="margin-top:12px">
+        <button class="btn grow" onclick="copyReport()">Copy</button>
+        <button class="btn primary grow" id="sendBtn" onclick="sendNow()">Send now</button>
+      </div>
+      <label class="checkwrap" style="margin-top:10px">
+        <input type="checkbox" id="markAsSent">
+        Count this as today's scheduled send
+      </label>
+      <div class="hint">
+        Leave that unticked to test freely — the 18:00 report will still go out as normal.
+        Tick it only when you want this send to replace today's.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ SETTINGS ============================ -->
+  <section id="panel-settings" class="panel">
+    <div class="section">
+      <h3>Schedule</h3>
+      <div class="stack">
+        <label class="checkwrap"><input type="checkbox" id="cfgEnabled"> Send the report automatically</label>
+        <label class="checkwrap"><input type="checkbox" id="cfgWeekdays"> Weekdays only (skip Saturday and Sunday)</label>
+        <div class="row">
+          <div class="grow">
+            <label for="cfgSendTime">Send time</label>
+            <input type="time" id="cfgSendTime">
+          </div>
+          <div class="grow">
+            <label for="cfgTimezone">Timezone</label>
+            <input type="text" id="cfgTimezone" autocomplete="off">
+          </div>
+        </div>
+        <div class="hint">Google fires the trigger at a random minute inside the chosen hour, so 18:00 means somewhere between 18:00 and 18:59.</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>Telegram</h3>
+      <div class="stack">
+        <div>
+          <label for="cfgChatId">Chat ID</label>
+          <input type="text" id="cfgChatId" inputmode="numeric" placeholder="e.g. 123456789">
+          <div class="hint">Find it by running findMyChatId() in the Apps Script editor. The bot token lives in Script Properties and is never shown here.</div>
+        </div>
+        <label class="checkwrap"><input type="checkbox" id="cfgWebhook"> Accept commands sent to the bot (/report, /done, …)</label>
+        <div>
+          <label for="cfgSubMode">Sub-items in the report</label>
+          <select id="cfgSubMode">
+            <option value="all">List every sub-item</option>
+            <option value="open">Hide finished sub-items</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>Health</h3>
+      <div class="health" id="health"></div>
+      <div class="hint" id="lastSentLine"></div>
+    </div>
+
+    <div class="row" style="margin-bottom:14px">
+      <button class="btn primary grow" onclick="saveSettings()">Save settings</button>
+      <button class="btn" onclick="reloadAll()">Refresh</button>
+    </div>
+
+    <div class="section">
+      <h3>Send log <span class="hint" style="font-weight:400">— did yesterday actually go out?</span></h3>
+      <div class="log" id="log"></div>
+    </div>
+
+    <div class="section">
+      <h3>Import / export</h3>
+      <div class="stack">
+        <div>
+          <label for="importText">Paste your JSON backup</label>
+          <textarea id="importText" placeholder='[{"id":"…","title":"…","deadline":"2026-08-14","status":"hold","note":"…","subs":[],"updates":[]}]'></textarea>
+        </div>
+        <div class="row">
+          <select id="importMode" class="grow">
+            <option value="merge">Merge — keep what is already here</option>
+            <option value="replace">Replace — clear tasks first</option>
+          </select>
+          <button class="btn" onclick="runImport()">Import</button>
+        </div>
+        <div id="importResult" class="hint"></div>
+        <button class="btn" onclick="runExport()">Export everything as JSON</button>
+      </div>
+    </div>
+
+    <div class="kbd-hint">n — add a task &nbsp;·&nbsp; / — search &nbsp;·&nbsp; Esc — close</div>
+  </section>
+</div>
+
+<!-- ============================ EDITOR ============================ -->
+<div class="backdrop" id="backdrop" onclick="if (event.target === this) closeEditor()">
+  <div class="sheet" id="sheet">
+    <h2 id="editorTitle">Edit task</h2>
+    <div class="stack">
+      <div>
+        <label for="edTitle">Title</label>
+        <input type="text" id="edTitle">
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <label for="edStatus">Status</label>
+          <select id="edStatus">
+            <option value="progress">In Progress</option>
+            <option value="hold">On Hold</option>
+            <option value="pending">Pending</option>
+            <option value="done">Done</option>
+          </select>
+        </div>
+        <div class="grow">
+          <label for="edDeadline">Deadline</label>
+          <input type="date" id="edDeadline">
+        </div>
+      </div>
+
+      <div class="shortcuts">
+        <button class="btn small" onclick="setDeadline(0)">Today</button>
+        <button class="btn small" onclick="setDeadline(1)">Tomorrow</button>
+        <button class="btn small" onclick="setDeadline(7)">+1 week</button>
+        <button class="btn small" onclick="setDeadline(null)">Clear</button>
+      </div>
+
+      <div>
+        <label for="edNote">Status note — this is the "Status:" line in the report</label>
+        <textarea id="edNote"></textarea>
+      </div>
+
+      <div>
+        <label>Sub-items</label>
+        <div id="edSubs"></div>
+        <button class="btn small" onclick="addSubRow()">+ Add sub-item</button>
+      </div>
+
+      <div>
+        <button class="btn small" id="historyBtn" onclick="loadHistory()">Show history</button>
+        <div id="historyBox"></div>
+      </div>
+    </div>
+
+    <div class="sheet-actions">
+      <button class="btn danger" onclick="deleteCurrent()">Delete</button>
+      <button class="btn grow" onclick="closeEditor()">Cancel</button>
+      <button class="btn primary grow" onclick="saveEditor()">Save</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"><span id="toastText"></span><button id="toastAction" onclick="runToastAction()"></button></div>
+
+<script>
+
+// ==========================================================================
+// Preview shims. Everything below replaces a Google service with a local
+// equivalent; the real logic is inlined after it and left untouched.
+// ==========================================================================
+
+var Utilities = {
+  formatDate: function (date, tz, pattern) {
+    var parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    }).formatToParts(new Date(date));
+    var g = function (t) { return parts.find(function (p) { return p.type === t; }).value; };
+    return pattern
+      .replace('yyyy', g('year')).replace('MM', g('month')).replace('dd', g('day'))
+      .replace('HH', g('hour')).replace('mm', g('minute')).replace('ss', g('second'));
+  },
+  sleep: function () {},
+  getUuid: function () { return 'id-' + Math.random().toString(36).slice(2); }
+};
+
+var PropertiesService = {
+  getScriptProperties: function () {
+    return { getProperty: function () { return null; }, setProperty: function () {} };
+  }
+};
+
+// Never called in the preview, but referenced by function bodies that are.
+var SpreadsheetApp = { getActive: function () { return null; }, getUi: function () { throw new Error('no ui'); } };
+var HtmlService = {}, ContentService = {}, UrlFetchApp = {}, ScriptApp = {}, LockService = {};
+
+
+// ----- Constants.gs ------------------------------------------------
+/**
+ * Constants.gs — shared names, defaults and limits.
+ *
+ * Apps Script puts every .gs file in one shared global scope, so anything
+ * declared here is visible from every other file. File order does not matter.
+ */
+
+var APP_VERSION = '1.0.0';
+
+/** Sheet tab names. Change these only if you also rename the tabs by hand. */
+var SHEET = {
+  TASKS: 'Tasks',
+  UPDATES: 'Updates',
+  CONFIG: 'Config',
+  LOG: 'Log'
+};
+
+/** Column headers. The order here IS the column order in the sheet. */
+var TASK_HEADERS = ['id', 'title', 'deadline', 'status', 'note', 'subs', 'created', 'updated', 'sortOrder', 'archived'];
+var UPDATE_HEADERS = ['id', 'taskId', 'date', 'oldNote', 'newNote'];
+var CONFIG_HEADERS = ['key', 'value'];
+var LOG_HEADERS = ['timestamp', 'outcome', 'detail', 'messageCount'];
+
+/** Valid task statuses. Anything else is rejected by validation. */
+var STATUSES = ['progress', 'hold', 'pending', 'done'];
+
+/** Human labels, used as the "Status:" fallback when a task has no note. */
+var STATUS_LABEL = {
+  progress: 'In Progress',
+  hold: 'On Hold',
+  pending: 'On Pending',
+  done: 'Done'
+};
+
+/** Report grouping order: In Progress -> On Hold -> Pending -> Done. */
+var STATUS_RANK = { progress: 0, hold: 1, pending: 2, done: 3 };
+
+/**
+ * Config defaults. Written into the Config tab the first time the script runs.
+ * Values are stored as text so the sheet stays readable and editable by hand.
+ */
+var DEFAULT_CONFIG = {
+  heading: 'Task on Hold',
+  sendTime: '18:00',
+  timezone: 'Asia/Phnom_Penh',
+  weekdaysOnly: 'TRUE',
+  includeDone: 'FALSE',
+  chatId: '',
+  enabled: 'TRUE',
+  lastSent: '',           // yyyy-MM-dd of the last CONFIRMED successful send
+  missedDays: '',         // comma separated yyyy-MM-dd list of days that failed
+  webhookEnabled: 'TRUE', // set FALSE to ignore all incoming Telegram commands
+  subItemMode: 'all',     // 'all' = list every sub-item, 'open' = hide finished ones
+  catchUpHours: '4',      // how many hours after sendTime the retry window stays open
+  archiveAfterDays: '30',
+  lastListIds: ''         // JSON array: task ids behind the numbers in the last report
+};
+
+/** Config keys the web UI is allowed to write. Everything else is internal. */
+var USER_EDITABLE_CONFIG = ['heading', 'sendTime', 'timezone', 'weekdaysOnly', 'includeDone', 'chatId', 'enabled', 'subItemMode', 'webhookEnabled', 'catchUpHours'];
+
+/** Telegram hard limit is 4096 characters. We split well below it for safety. */
+var TELEGRAM_LIMIT = 4096;
+var SAFE_LIMIT = 3900;
+
+/** Log tab is trimmed to this many rows. */
+var LOG_MAX_ROWS = 200;
+
+/** Field length caps used by validation. */
+var LIMITS = {
+  title: 500,
+  note: 4000,
+  subText: 300,
+  subCount: 50,
+  heading: 120,
+  chatId: 40
+};
+
+
+// ----- Util.gs -----------------------------------------------------
+/**
+ * Util.gs — small pure helpers. Nothing here touches the Sheet or the network,
+ * which is what makes the report format testable (see Tests.gs).
+ *
+ * Dates are handled as plain 'yyyy-MM-dd' strings everywhere inside the app.
+ * That is deliberate: a JavaScript Date carries a time and a timezone, and the
+ * combination silently shifts a deadline by a day when the script timezone and
+ * the sheet timezone disagree. A string cannot drift.
+ */
+
+var MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'];
+var MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Short, collision-resistant id. Generated server-side only. */
+function uid_(prefix) {
+  var rand = Math.floor(Math.random() * 1679616).toString(36);
+  while (rand.length < 4) rand = '0' + rand;
+  return (prefix || 't') + Date.now().toString(36) + rand;
+}
+
+/** Today in a given timezone, as 'yyyy-MM-dd'. */
+function isoDate_(date, tz) {
+  return Utilities.formatDate(date || new Date(), tz || DEFAULT_CONFIG.timezone, 'yyyy-MM-dd');
+}
+
+/** Full timestamp used for created/updated and the Log tab. */
+function isoStamp_(date, tz) {
+  return Utilities.formatDate(date || new Date(), tz || DEFAULT_CONFIG.timezone, "yyyy-MM-dd HH:mm:ss");
+}
+
+/** True when the string is a real calendar date in 'yyyy-MM-dd' form. */
+function isIsoDate_(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  var p = s.split('-');
+  var y = Number(p[0]), m = Number(p[1]), d = Number(p[2]);
+  if (m < 1 || m > 12 || d < 1) return false;
+  return d <= daysInMonth_(y, m);
+}
+
+function daysInMonth_(year, month) {
+  return [31, isLeapYear_(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+
+function isLeapYear_(y) {
+  return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+}
+
+/**
+ * Accepts whatever the sheet hands back for a date cell and returns
+ * 'yyyy-MM-dd' or ''. Cells are formatted as plain text so they normally come
+ * back as strings, but a hand-typed cell can arrive as a Date — handle both.
+ */
+function normalizeDateCell_(value, tz) {
+  if (value === null || value === undefined || value === '') return '';
+  if (Object.prototype.toString.call(value) === '[object Date]') {
+    if (isNaN(value.getTime())) return '';
+    return isoDate_(value, tz);
+  }
+  return parseDateInput_(String(value), tz);
+}
+
+/**
+ * Parses the date forms a human might type: 2026-08-14, 14/08/2026, 14-08-2026,
+ * 14 Aug 2026, today, tomorrow. Returns 'yyyy-MM-dd' or '' if unparseable.
+ */
+function parseDateInput_(input, tz, todayIso) {
+  var s = String(input == null ? '' : input).trim();
+  if (!s) return '';
+
+  var lower = s.toLowerCase();
+  var base = todayIso || isoDate_(new Date(), tz);
+  if (lower === 'today') return base;
+  if (lower === 'tomorrow') return addDaysIso_(base, 1);
+  if (lower === 'yesterday') return addDaysIso_(base, -1);
+
+  if (isIsoDate_(s)) return s;
+
+  // 14/08/2026 or 14-08-2026 (day first — matches local convention)
+  var m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  if (m) return buildIso_(Number(m[3]), Number(m[2]), Number(m[1]));
+
+  // 2026/08/14
+  m = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
+  if (m) return buildIso_(Number(m[1]), Number(m[2]), Number(m[3]));
+
+  // 14 Aug 2026 / 14 August 2026
+  m = s.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+  if (m) {
+    var month = monthFromName_(m[2]);
+    if (month) return buildIso_(Number(m[3]), month, Number(m[1]));
+  }
+
+  // Aug 14 2026 / August 14, 2026
+  m = s.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (m) {
+    var month2 = monthFromName_(m[1]);
+    if (month2) return buildIso_(Number(m[3]), month2, Number(m[2]));
+  }
+
+  return '';
+}
+
+function monthFromName_(name) {
+  var n = String(name).toLowerCase().slice(0, 3);
+  for (var i = 0; i < MONTHS_SHORT.length; i++) {
+    if (MONTHS_SHORT[i].toLowerCase() === n) return i + 1;
+  }
+  return 0;
+}
+
+function buildIso_(y, m, d) {
+  var iso = pad4_(y) + '-' + pad2_(m) + '-' + pad2_(d);
+  return isIsoDate_(iso) ? iso : '';
+}
+
+function pad2_(n) { return (n < 10 ? '0' : '') + n; }
+function pad4_(n) { return ('000' + n).slice(-4); }
+
+/** '2026-08-08' -> '8 August 2026' (the heading date form). */
+function formatLongDate_(iso) {
+  if (!isIsoDate_(iso)) return String(iso || '');
+  var p = iso.split('-');
+  return Number(p[2]) + ' ' + MONTHS_LONG[Number(p[1]) - 1] + ' ' + Number(p[0]);
+}
+
+/** '2026-08-14' -> '14 Aug 2026' (the deadline form). */
+function formatShortDate_(iso) {
+  if (!isIsoDate_(iso)) return String(iso || '');
+  var p = iso.split('-');
+  return Number(p[2]) + ' ' + MONTHS_SHORT[Number(p[1]) - 1] + ' ' + Number(p[0]);
+}
+
+/** Whole days between two ISO dates. Positive when b is after a. */
+function daysBetweenIso_(a, b) {
+  return Math.round((isoToEpochDay_(b) - isoToEpochDay_(a)));
+}
+
+/** Days since 1970-01-01 for an ISO date. Pure integer maths, no timezones. */
+function isoToEpochDay_(iso) {
+  var p = String(iso).split('-');
+  return Math.floor(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) / 86400000);
+}
+
+function epochDayToIso_(day) {
+  var d = new Date(day * 86400000);
+  return pad4_(d.getUTCFullYear()) + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate());
+}
+
+function addDaysIso_(iso, days) {
+  if (!isIsoDate_(iso)) return '';
+  return epochDayToIso_(isoToEpochDay_(iso) + days);
+}
+
+/** 0 = Sunday .. 6 = Saturday. 1970-01-01 was a Thursday (day 4). */
+function dayOfWeekIso_(iso) {
+  var d = (isoToEpochDay_(iso) + 4) % 7;
+  return d < 0 ? d + 7 : d;
+}
+
+function isWeekendIso_(iso) {
+  var d = dayOfWeekIso_(iso);
+  return d === 0 || d === 6;
+}
+
+/** Sheet checkboxes come back as booleans, config values as text. Accept both. */
+function truthy_(v) {
+  if (v === true) return true;
+  if (v === false || v === null || v === undefined) return false;
+  var s = String(v).trim().toLowerCase();
+  return s === 'true' || s === 'yes' || s === '1' || s === 'on';
+}
+
+function boolText_(v) { return truthy_(v) ? 'TRUE' : 'FALSE'; }
+
+/** '18:00' -> 18. Throws on nonsense so setupTriggers fails loudly, not silently. */
+function parseHour_(sendTime) {
+  var m = String(sendTime == null ? '' : sendTime).trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) throw new Error('sendTime must look like "18:00" — got "' + sendTime + '".');
+  var h = Number(m[1]), min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) throw new Error('sendTime "' + sendTime + '" is not a valid 24-hour time.');
+  return h;
+}
+
+/** Trim and hard-cap a string field. */
+function clean_(value, maxLen) {
+  var s = String(value == null ? '' : value).trim();
+  return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
+/** Strip control characters that would corrupt a sheet cell or a Telegram send. */
+function stripControl_(s) {
+  // Keep tab (9) and newline (10); drop the other C0 control codes and DEL (127).
+  // Written as character codes rather than escapes so the source stays plain ASCII.
+  var str = String(s == null ? '' : s);
+  var out = '';
+  for (var i = 0; i < str.length; i++) {
+    var c = str.charCodeAt(i);
+    if (c === 9 || c === 10 || (c >= 32 && c !== 127)) out += str.charAt(i);
+  }
+  return out;
+}
+
+function safeJsonParse_(text, fallback) {
+  try {
+    var v = JSON.parse(text);
+    return v === null || v === undefined ? fallback : v;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+
+// ----- Store.gs ----------------------------------------------------
+/**
+ * Store.gs — all Sheet reading and writing lives here.
+ *
+ * Performance rule followed throughout: never call a SpreadsheetApp method
+ * inside a loop. Each function reads its whole range in one getValues() call,
+ * does the work in plain JavaScript, and writes back in one setValues() call.
+ * Apps Script charges roughly a round-trip per Sheet call, so a loop over 200
+ * tasks with a call inside it takes tens of seconds; this approach takes one.
+ */
+
+function ss_() {
+  var ss = SpreadsheetApp.getActive();
+  if (!ss) {
+    throw new Error('No spreadsheet found. This script must be bound to a Google Sheet (Extensions > Apps Script from inside the Sheet).');
+  }
+  return ss;
+}
+
+/**
+ * Returns a tab, creating it with headers the first time. Also sets the
+ * columns that hold dates/timestamps to plain-text format, so a string like
+ * "2026-08-14" stays a string instead of being coerced into a Date by Sheets.
+ */
+function getSheet_(name, headers, textColumns) {
+  var ss = ss_();
+  var sh = ss.getSheetByName(name);
+  if (sh) return sh;
+
+  sh = ss.insertSheet(name);
+  sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+
+  (textColumns || []).forEach(function (col) {
+    sh.getRange(2, col, sh.getMaxRows() - 1, 1).setNumberFormat('@');
+  });
+
+  return sh;
+}
+
+function tasksSheet_() {
+  // Columns 3 (deadline), 7 (created), 8 (updated) hold date strings.
+  return getSheet_(SHEET.TASKS, TASK_HEADERS, [3, 7, 8]);
+}
+function updatesSheet_() {
+  return getSheet_(SHEET.UPDATES, UPDATE_HEADERS, [3]);
+}
+function configSheet_() {
+  return getSheet_(SHEET.CONFIG, CONFIG_HEADERS, [2]);
+}
+function logSheet_() {
+  return getSheet_(SHEET.LOG, LOG_HEADERS, [1]);
+}
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+/**
+ * Reads the whole Config tab in one call and fills in any missing keys with
+ * defaults. Missing keys are written back so the sheet stays self-documenting.
+ */
+function getConfig_() {
+  var sh = configSheet_();
+  var last = sh.getLastRow();
+  var cfg = {};
+  var seen = {};
+
+  if (last >= 2) {
+    var values = sh.getRange(2, 1, last - 1, 2).getValues();
+    for (var i = 0; i < values.length; i++) {
+      var key = String(values[i][0]).trim();
+      if (!key) continue;
+      cfg[key] = values[i][1];
+      seen[key] = true;
+    }
+  }
+
+  // Backfill anything absent so a hand-edited sheet can never break the script.
+  var missing = [];
+  Object.keys(DEFAULT_CONFIG).forEach(function (key) {
+    if (!seen[key]) {
+      cfg[key] = DEFAULT_CONFIG[key];
+      missing.push([key, DEFAULT_CONFIG[key]]);
+    }
+  });
+  if (missing.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, missing.length, 2).setValues(missing);
+  }
+
+  // Normalise the values the rest of the code depends on being strings.
+  cfg.heading = String(cfg.heading == null ? DEFAULT_CONFIG.heading : cfg.heading);
+  cfg.timezone = String(cfg.timezone || DEFAULT_CONFIG.timezone).trim();
+  cfg.sendTime = normalizeSendTime_(cfg.sendTime);
+  cfg.chatId = String(cfg.chatId == null ? '' : cfg.chatId).trim();
+  cfg.lastSent = String(cfg.lastSent == null ? '' : cfg.lastSent).trim();
+  cfg.missedDays = String(cfg.missedDays == null ? '' : cfg.missedDays).trim();
+  cfg.subItemMode = String(cfg.subItemMode || 'all').trim().toLowerCase() === 'open' ? 'open' : 'all';
+  return cfg;
+}
+
+/**
+ * A time cell can come back as a string ("18:00") or, if Sheets decided it was
+ * a time value, as a Date. Accept both and always return "HH:mm".
+ */
+function normalizeSendTime_(value) {
+  if (Object.prototype.toString.call(value) === '[object Date]' && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, ss_().getSpreadsheetTimeZone(), 'HH:mm');
+  }
+  var s = String(value == null ? '' : value).trim();
+  var m = s.match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return DEFAULT_CONFIG.sendTime;
+  return pad2_(Number(m[1])) + ':' + m[2];
+}
+
+/**
+ * Writes one or more config keys. Reads the tab once, merges, writes once.
+ */
+function setConfig_(patch) {
+  var sh = configSheet_();
+  var last = sh.getLastRow();
+  var rows = last >= 2 ? sh.getRange(2, 1, last - 1, 2).getValues() : [];
+
+  var index = {};
+  for (var i = 0; i < rows.length; i++) {
+    index[String(rows[i][0]).trim()] = i;
+  }
+
+  Object.keys(patch).forEach(function (key) {
+    var value = patch[key] === null || patch[key] === undefined ? '' : patch[key];
+    if (index[key] !== undefined) {
+      rows[index[key]][1] = value;
+    } else {
+      rows.push([key, value]);
+      index[key] = rows.length - 1;
+    }
+  });
+
+  if (rows.length) {
+    sh.getRange(2, 1, rows.length, 2).setValues(rows);
+  }
+  return getConfig_();
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+/** Reads every task in one call. Returns plain objects, newest schema applied. */
+function readTasks_(tz) {
+  var sh = tasksSheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+
+  tz = tz || DEFAULT_CONFIG.timezone;
+  var values = sh.getRange(2, 1, last - 1, TASK_HEADERS.length).getValues();
+  var tasks = [];
+
+  for (var i = 0; i < values.length; i++) {
+    var row = values[i];
+    var id = String(row[0]).trim();
+    if (!id) continue; // skip blank rows left behind by hand-editing
+
+    tasks.push({
+      id: id,
+      title: String(row[1] == null ? '' : row[1]),
+      deadline: normalizeDateCell_(row[2], tz),
+      status: normalizeStatus_(row[3]),
+      note: String(row[4] == null ? '' : row[4]),
+      subs: normalizeSubs_(row[5]),
+      created: String(row[6] == null ? '' : row[6]),
+      updated: String(row[7] == null ? '' : row[7]),
+      sortOrder: Number(row[8]) || 0,
+      archived: truthy_(row[9])
+    });
+  }
+  return tasks;
+}
+
+/**
+ * Replaces the whole Tasks data range in one write. Rewriting everything keeps
+ * the sheet consistent with what the app believes and costs the same as a
+ * single-row update, because it is still one setValues() call.
+ */
+function writeTasks_(tasks) {
+  var sh = tasksSheet_();
+  var last = sh.getLastRow();
+
+  if (last >= 2) {
+    sh.getRange(2, 1, last - 1, TASK_HEADERS.length).clearContent();
+  }
+  if (!tasks.length) return;
+
+  var rows = tasks.map(function (t) {
+    return [
+      t.id,
+      t.title,
+      t.deadline || '',
+      t.status,
+      t.note || '',
+      JSON.stringify(t.subs || []),
+      t.created || '',
+      t.updated || '',
+      Number(t.sortOrder) || 0,
+      t.archived ? 'TRUE' : 'FALSE'
+    ];
+  });
+
+  sh.getRange(2, 1, rows.length, TASK_HEADERS.length).setValues(rows);
+}
+
+/**
+ * Recognised status labels, including the ones a human might type straight into
+ * the sheet. Returns '' when the value means nothing to us — callers decide
+ * whether that is an error or something to default.
+ */
+function strictStatus_(value) {
+  var s = String(value == null ? '' : value).trim().toLowerCase();
+  if (STATUSES.indexOf(s) !== -1) return s;
+
+  var aliases = {
+    'in progress': 'progress', 'inprogress': 'progress', 'doing': 'progress', 'wip': 'progress',
+    'on hold': 'hold', 'hold on': 'hold', 'waiting': 'hold', 'blocked': 'hold',
+    'on pending': 'pending', 'todo': 'pending', 'to do': 'pending', 'not started': 'pending',
+    'complete': 'done', 'completed': 'done', 'finished': 'done', 'closed': 'done'
+  };
+  return aliases[s] || '';
+}
+
+/**
+ * Tolerant version, used when READING the sheet: a value nobody recognises
+ * becomes 'pending' rather than breaking the whole read. Input arriving from
+ * the UI or Telegram goes through strictStatus_ instead, so a typo there is
+ * reported rather than silently turned into something else.
+ */
+function normalizeStatus_(value) {
+  return strictStatus_(value) || 'pending';
+}
+
+/** Sub-items are stored as a JSON string. Accept a few shapes defensively. */
+function normalizeSubs_(value) {
+  if (!value) return [];
+  var raw = value;
+  if (typeof raw === 'string') raw = safeJsonParse_(raw, []);
+  if (!Array.isArray(raw)) return [];
+
+  var out = [];
+  for (var i = 0; i < raw.length && out.length < LIMITS.subCount; i++) {
+    var item = raw[i];
+    if (item == null) continue;
+    if (typeof item === 'string') {
+      if (!item.trim()) continue;
+      out.push({ id: uid_('s'), text: clean_(item, LIMITS.subText), done: false });
+    } else if (typeof item === 'object') {
+      var text = clean_(item.text != null ? item.text : item.title, LIMITS.subText);
+      if (!text) continue;
+      out.push({
+        id: String(item.id || uid_('s')),
+        text: text,
+        done: truthy_(item.done !== undefined ? item.done : item.completed)
+      });
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Updates (status-note history)
+// ---------------------------------------------------------------------------
+
+/** Appends history rows in one write. Pass an array so bulk edits cost one call. */
+function appendUpdates_(entries) {
+  if (!entries || !entries.length) return;
+  var sh = updatesSheet_();
+  var rows = entries.map(function (e) {
+    return [e.id || uid_('u'), e.taskId, e.date, e.oldNote || '', e.newNote || ''];
+  });
+  sh.getRange(sh.getLastRow() + 1, 1, rows.length, UPDATE_HEADERS.length).setValues(rows);
+}
+
+/** Reads history for one task, newest first. */
+function readUpdatesForTask_(taskId) {
+  var sh = updatesSheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+
+  var values = sh.getRange(2, 1, last - 1, UPDATE_HEADERS.length).getValues();
+  var out = [];
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][1]).trim() !== String(taskId)) continue;
+    out.push({
+      id: String(values[i][0]),
+      taskId: String(values[i][1]),
+      date: values[i][2] instanceof Date ? isoStamp_(values[i][2]) : String(values[i][2]),
+      oldNote: String(values[i][3] == null ? '' : values[i][3]),
+      newNote: String(values[i][4] == null ? '' : values[i][4])
+    });
+  }
+  return out.reverse();
+}
+
+// ---------------------------------------------------------------------------
+// Log
+// ---------------------------------------------------------------------------
+
+/**
+ * Records a send attempt. Never put a bot token or any secret in `detail`.
+ * The tab is trimmed to LOG_MAX_ROWS so it cannot grow without bound.
+ */
+function logEvent_(outcome, detail, messageCount) {
+  try {
+    var sh = logSheet_();
+    var tz = DEFAULT_CONFIG.timezone;
+    try { tz = getConfigCached_().timezone || tz; } catch (e) { /* config unreadable — use default */ }
+
+    sh.appendRow([
+      isoStamp_(new Date(), tz),
+      String(outcome),
+      scrubSecrets_(String(detail == null ? '' : detail)).slice(0, 800),
+      Number(messageCount) || 0
+    ]);
+
+    var last = sh.getLastRow();
+    if (last > LOG_MAX_ROWS + 1) {
+      sh.deleteRows(2, last - LOG_MAX_ROWS - 1);
+    }
+  } catch (err) {
+    // Logging must never be the thing that breaks a send.
+    console.error('logEvent_ failed: ' + err);
+  }
+}
+
+/** Most recent log lines, newest first. */
+function readLog_(limit) {
+  var sh = logSheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+
+  var count = Math.min(Number(limit) || 10, last - 1);
+  var values = sh.getRange(last - count + 1, 1, count, LOG_HEADERS.length).getValues();
+
+  return values.map(function (r) {
+    return {
+      timestamp: r[0] instanceof Date ? isoStamp_(r[0]) : String(r[0]),
+      outcome: String(r[1]),
+      detail: String(r[2]),
+      messageCount: Number(r[3]) || 0
+    };
+  }).reverse();
+}
+
+// ---------------------------------------------------------------------------
+// Misc
+// ---------------------------------------------------------------------------
+
+/**
+ * A per-execution config cache. A single trigger run reads config several
+ * times; this keeps it to one Sheet read without risking stale data across runs
+ * (Apps Script starts a fresh global scope for every execution).
+ */
+var _configCache = null;
+function getConfigCached_() {
+  if (!_configCache) _configCache = getConfig_();
+  return _configCache;
+}
+function clearConfigCache_() {
+  _configCache = null;
+}
+
+/**
+ * Removes anything secret-looking from a string before it is logged or shown.
+ * Telegram tokens look like 123456789:AAG... — belt and braces, since we also
+ * never pass the token into a message.
+ */
+function scrubSecrets_(text) {
+  var s = String(text == null ? '' : text);
+  s = s.replace(/\d{6,12}:[A-Za-z0-9_\-]{30,}/g, '<token hidden>');
+  s = s.replace(/\/bot[A-Za-z0-9_:\-]+\//g, '/bot<token hidden>/');
+  return s;
+}
+
+/**
+ * Creates the four tabs and their headers if they do not exist yet, and writes
+ * the default config. Safe to run repeatedly.
+ */
+function initSheets() {
+  tasksSheet_();
+  updatesSheet_();
+  configSheet_();
+  logSheet_();
+  getConfig_(); // backfills defaults
+  ss_().setSpreadsheetTimeZone(getConfig_().timezone || DEFAULT_CONFIG.timezone);
+  return 'Sheets ready: Tasks, Updates, Config, Log.';
+}
+
+
+// ----- Tasks.gs ----------------------------------------------------
+/**
+ * Tasks.gs — create / update / delete, with validation.
+ *
+ * Every function that writes validates its input first and throws an Error with
+ * a message written for a human, because that message is what the web UI shows.
+ * Each one reads the task list once and writes it back once.
+ */
+
+/**
+ * Checks and cleans a task payload coming from the UI or the Telegram webhook.
+ * Returns a normalised object; throws with a readable message on bad input.
+ */
+function validateTaskPayload_(payload, tz, opts) {
+  opts = opts || {};
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('No task data was received.');
+  }
+
+  var title = stripControl_(clean_(payload.title, LIMITS.title));
+  if (!title && !opts.allowMissingTitle) {
+    throw new Error('A task needs a title.');
+  }
+
+  // Strict here, deliberately: a status the app does not recognise is a mistake
+  // worth reporting, not something to quietly turn into "pending".
+  var status;
+  if (payload.status !== undefined) {
+    status = strictStatus_(payload.status);
+    if (!status) {
+      throw new Error('Status must be one of: ' + STATUSES.join(', ') + '. Got "' + payload.status + '".');
+    }
+  }
+
+  var deadline = '';
+  if (payload.deadline !== undefined && payload.deadline !== null && String(payload.deadline).trim() !== '') {
+    deadline = parseDateInput_(payload.deadline, tz);
+    if (!deadline) {
+      throw new Error('"' + payload.deadline + '" is not a date I understand. Try 2026-08-14 or 14/08/2026.');
+    }
+  }
+
+  var note = stripControl_(clean_(payload.note, LIMITS.note));
+
+  var subs = [];
+  if (payload.subs !== undefined && payload.subs !== null) {
+    if (!Array.isArray(payload.subs)) {
+      throw new Error('Sub-items must be a list.');
+    }
+    if (payload.subs.length > LIMITS.subCount) {
+      throw new Error('A task can have at most ' + LIMITS.subCount + ' sub-items.');
+    }
+    subs = normalizeSubs_(payload.subs);
+  }
+
+  return {
+    title: title,
+    status: status,
+    deadline: deadline,
+    note: note,
+    subs: subs
+  };
+}
+
+/** Adds a task and returns the saved record. */
+function createTask_(payload) {
+  var cfg = getConfigCached_();
+  var tz = cfg.timezone;
+  var clean = validateTaskPayload_(payload, tz);
+  var tasks = readTasks_(tz);
+
+  var maxOrder = 0;
+  for (var i = 0; i < tasks.length; i++) {
+    if (tasks[i].sortOrder > maxOrder) maxOrder = tasks[i].sortOrder;
+  }
+
+  var stamp = isoStamp_(new Date(), tz);
+  var task = {
+    id: uid_('t'),
+    title: clean.title,
+    deadline: clean.deadline,
+    status: clean.status || 'pending',
+    note: clean.note,
+    subs: clean.subs,
+    created: stamp,
+    updated: stamp,
+    sortOrder: maxOrder + 1,
+    archived: false
+  };
+
+  tasks.push(task);
+  writeTasks_(tasks);
+
+  if (task.note) {
+    appendUpdates_([{ taskId: task.id, date: stamp, oldNote: '', newNote: task.note }]);
+  }
+  return task;
+}
+
+/**
+ * Updates the fields present in the payload and leaves the rest alone.
+ * When the status note changes, a row is appended to the Updates tab — that
+ * history is what answers "how long has this been sitting with the supplier?".
+ */
+function updateTask_(payload) {
+  if (!payload || !payload.id) throw new Error('No task id was supplied.');
+
+  var cfg = getConfigCached_();
+  var tz = cfg.timezone;
+  var tasks = readTasks_(tz);
+
+  var index = -1;
+  for (var i = 0; i < tasks.length; i++) {
+    if (tasks[i].id === String(payload.id)) { index = i; break; }
+  }
+  if (index === -1) throw new Error('That task no longer exists — it may have been deleted on another device.');
+
+  var task = tasks[index];
+  var clean = validateTaskPayload_(payload, tz, { allowMissingTitle: payload.title === undefined });
+  var stamp = isoStamp_(new Date(), tz);
+  var historyRows = [];
+
+  if (payload.title !== undefined) task.title = clean.title;
+  if (payload.status !== undefined) task.status = clean.status;
+  if (payload.deadline !== undefined) task.deadline = clean.deadline;
+  if (payload.subs !== undefined) task.subs = clean.subs;
+  if (payload.archived !== undefined) task.archived = truthy_(payload.archived);
+
+  if (payload.note !== undefined && clean.note !== task.note) {
+    historyRows.push({ taskId: task.id, date: stamp, oldNote: task.note, newNote: clean.note });
+    task.note = clean.note;
+  }
+
+  task.updated = stamp;
+  tasks[index] = task;
+
+  writeTasks_(tasks);
+  appendUpdates_(historyRows);
+  return task;
+}
+
+/** Deletes a task and returns a snapshot so the UI can offer Undo. */
+function deleteTask_(id) {
+  if (!id) throw new Error('No task id was supplied.');
+
+  var tz = getConfigCached_().timezone;
+  var tasks = readTasks_(tz);
+  var removed = null;
+  var kept = [];
+
+  for (var i = 0; i < tasks.length; i++) {
+    if (tasks[i].id === String(id)) removed = tasks[i];
+    else kept.push(tasks[i]);
+  }
+  if (!removed) throw new Error('That task no longer exists.');
+
+  writeTasks_(kept);
+  return removed;
+}
+
+/**
+ * Puts a deleted task back, keeping its original id so its history in the
+ * Updates tab still points at it. Used by the 6-second Undo.
+ */
+function restoreTask_(snapshot) {
+  if (!snapshot || !snapshot.id) throw new Error('Nothing to restore.');
+
+  var tz = getConfigCached_().timezone;
+  var tasks = readTasks_(tz);
+
+  for (var i = 0; i < tasks.length; i++) {
+    if (tasks[i].id === String(snapshot.id)) return tasks[i]; // already back
+  }
+
+  var clean = validateTaskPayload_(snapshot, tz);
+  var task = {
+    id: String(snapshot.id),
+    title: clean.title,
+    deadline: clean.deadline,
+    status: clean.status || 'pending',
+    note: clean.note,
+    subs: clean.subs,
+    created: snapshot.created || isoStamp_(new Date(), tz),
+    updated: isoStamp_(new Date(), tz),
+    sortOrder: Number(snapshot.sortOrder) || 0,
+    archived: truthy_(snapshot.archived)
+  };
+
+  tasks.push(task);
+  writeTasks_(tasks);
+  return task;
+}
+
+/**
+ * Archives finished tasks whose last update is older than archiveAfterDays.
+ * They stay in the sheet — archived, never deleted — so nothing is lost.
+ * Called from the daily run; works entirely in memory then writes once.
+ */
+function archiveOldDone_(todayIso) {
+  var cfg = getConfigCached_();
+  var days = Number(cfg.archiveAfterDays) || 30;
+  var tz = cfg.timezone;
+  var tasks = readTasks_(tz);
+  var changed = 0;
+
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i];
+    if (t.status !== 'done' || t.archived) continue;
+
+    var stampDate = String(t.updated || t.created || '').slice(0, 10);
+    if (!isIsoDate_(stampDate)) continue;
+    if (daysBetweenIso_(stampDate, todayIso) >= days) {
+      t.archived = true;
+      changed++;
+    }
+  }
+
+  if (changed) writeTasks_(tasks);
+  return changed;
+}
+
+/** Adds computed fields the UI needs, so the phone never has to guess a date. */
+function decorateTasks_(tasks, todayIso) {
+  return tasks.map(function (t) {
+    var daysLeft = t.deadline && isIsoDate_(t.deadline) ? daysBetweenIso_(todayIso, t.deadline) : null;
+    var subs = t.subs || [];
+    var doneSubs = 0;
+    for (var i = 0; i < subs.length; i++) if (subs[i].done) doneSubs++;
+
+    return {
+      id: t.id,
+      title: t.title,
+      deadline: t.deadline,
+      deadlineLabel: t.deadline ? formatShortDate_(t.deadline) : '',
+      status: t.status,
+      note: t.note,
+      subs: subs,
+      subsTotal: subs.length,
+      subsDone: doneSubs,
+      created: t.created,
+      updated: t.updated,
+      sortOrder: t.sortOrder,
+      archived: t.archived,
+      daysLeft: daysLeft
+    };
+  });
+}
+
+
+// ----- Report.gs ---------------------------------------------------
+/**
+ * Report.gs — builds the Telegram report text.
+ *
+ * Everything in this file is pure: it takes task objects in and returns strings
+ * out, with no Sheet or network access. That is what lets Tests.gs check the
+ * exact output character by character.
+ *
+ * Target format:
+ *
+ *   Task on Hold | 8 August 2026:
+ *
+ *   1. Wooden A Stand — Google Review (Deadline: 14 Aug 2026)
+ *   Status: PO is processing and now starting to work with supplier...
+ *
+ *   2. GIA Directory Unit (Deadline: 8 Aug 2026)
+ *   - G1109 — 88 Pawnshop Co., Ltd.
+ *   - GIA 36F — SASC Study Abroad Service Centre
+ *   Status: Tomorrow will go to put the mock on each unit...
+ */
+
+/**
+ * Orders tasks for the report: status group first (In Progress -> On Hold ->
+ * Pending -> Done), then earliest deadline first inside each group. Tasks with
+ * no deadline sort after dated ones. sortOrder and created break remaining ties
+ * so the order never wobbles between two runs.
+ */
+function compareForReport_(a, b) {
+  var ra = STATUS_RANK[a.status], rb = STATUS_RANK[b.status];
+  if (ra === undefined) ra = 99;
+  if (rb === undefined) rb = 99;
+  if (ra !== rb) return ra - rb;
+
+  var da = a.deadline || '', db = b.deadline || '';
+  if (da && db) { if (da !== db) return da < db ? -1 : 1; }
+  else if (da !== db) return da ? -1 : 1; // a dated task outranks an undated one
+
+  var sa = Number(a.sortOrder) || 0, sb = Number(b.sortOrder) || 0;
+  if (sa !== sb) return sa - sb;
+
+  var ca = a.created || '', cb = b.created || '';
+  if (ca !== cb) return ca < cb ? -1 : 1;
+  return String(a.id) < String(b.id) ? -1 : 1;
+}
+
+/** The tasks that belong in a report, in report order. */
+function selectReportTasks_(tasks, includeDone) {
+  var picked = [];
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i];
+    if (t.archived) continue;
+    if (t.status === 'done' && !includeDone) continue;
+    picked.push(t);
+  }
+  picked.sort(compareForReport_);
+  return picked;
+}
+
+/**
+ * Renders one numbered task block: the title line, then any sub-items on
+ * "- " lines, then the Status line. No trailing newline — the caller joins
+ * blocks with a blank line between them.
+ */
+function renderTaskBlock_(task, number, opts) {
+  var lines = [];
+  var deadline = task.deadline ? ' (Deadline: ' + formatShortDate_(task.deadline) + ')' : '';
+  lines.push(number + '. ' + task.title + deadline);
+
+  var subs = task.subs || [];
+  for (var i = 0; i < subs.length; i++) {
+    var sub = subs[i];
+    if (!sub || !sub.text) continue;
+    // subItemMode 'open' hides finished sub-items; 'all' (the default) lists
+    // every one exactly as the sample report does.
+    if (opts && opts.subItemMode === 'open' && sub.done) continue;
+    lines.push('- ' + sub.text);
+  }
+
+  // A task with no note falls back to its status label, e.g. "Status: On Pending."
+  var note = String(task.note == null ? '' : task.note).trim();
+  if (!note) note = (STATUS_LABEL[task.status] || 'Open') + '.';
+  lines.push('Status: ' + note);
+
+  return lines.join('\n');
+}
+
+/**
+ * Builds the whole report.
+ *
+ * opts: { heading, todayIso, includeDone, subItemMode }
+ * returns { heading, blocks, text, ids, taskCount }
+ *
+ * `blocks` is kept separate from `text` so splitForTelegram_ can break the
+ * message on task boundaries rather than mid-sentence.
+ */
+function buildReport_(tasks, opts) {
+  opts = opts || {};
+  var heading = String(opts.heading || DEFAULT_CONFIG.heading).trim() + ' | ' + formatLongDate_(opts.todayIso) + ':';
+  var picked = selectReportTasks_(tasks || [], !!opts.includeDone);
+
+  if (!picked.length) {
+    return {
+      heading: heading,
+      blocks: ['Nothing to report.'],
+      text: heading + '\n\n' + 'Nothing to report.',
+      ids: [],
+      taskCount: 0
+    };
+  }
+
+  var blocks = [];
+  var ids = [];
+  for (var i = 0; i < picked.length; i++) {
+    blocks.push(renderTaskBlock_(picked[i], i + 1, opts));
+    ids.push(picked[i].id);
+  }
+
+  return {
+    heading: heading,
+    blocks: blocks,
+    text: heading + '\n\n' + blocks.join('\n\n'),
+    ids: ids,
+    taskCount: picked.length
+  };
+}
+
+/**
+ * Splits a report into Telegram-sized messages.
+ *
+ * Telegram rejects anything over 4096 characters. We pack whole task blocks
+ * into each message and never break one in half, so a task never straddles two
+ * messages. Only if a single task is somehow larger than the limit on its own
+ * do we fall back to splitting it on line boundaries.
+ */
+function splitForTelegram_(heading, blocks, limit) {
+  limit = limit || SAFE_LIMIT;
+  var parts = [];
+  var current = '';
+
+  // Pathological case: a heading longer than one message.
+  if (heading.length > limit) {
+    var headChunks = hardSplitText_(heading, limit);
+    for (var h = 0; h < headChunks.length - 1; h++) parts.push(headChunks[h]);
+    current = headChunks[headChunks.length - 1];
+  } else {
+    current = heading;
+  }
+
+  for (var i = 0; i < blocks.length; i++) {
+    var block = blocks[i];
+    var candidate = current ? current + '\n\n' + block : block;
+
+    if (candidate.length <= limit) {
+      current = candidate;
+      continue;
+    }
+
+    // The block does not fit alongside what we have — close this message off.
+    if (current) { parts.push(current); current = ''; }
+
+    if (block.length <= limit) {
+      current = block;
+      continue;
+    }
+
+    // One enormous task. Break it on line boundaries as a last resort.
+    var chunks = hardSplitText_(block, limit);
+    for (var c = 0; c < chunks.length - 1; c++) parts.push(chunks[c]);
+    current = chunks[chunks.length - 1];
+  }
+
+  if (current) parts.push(current);
+  return parts;
+}
+
+/** Splits oversized text on newlines, then mid-line only if a line itself is too long. */
+function hardSplitText_(text, limit) {
+  var out = [];
+  var lines = String(text).split('\n');
+  var buf = '';
+
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+
+    while (line.length > limit) {
+      if (buf) { out.push(buf); buf = ''; }
+      out.push(line.slice(0, limit));
+      line = line.slice(limit);
+    }
+
+    var candidate = buf ? buf + '\n' + line : line;
+    if (candidate.length <= limit) {
+      buf = candidate;
+    } else {
+      if (buf) out.push(buf);
+      buf = line;
+    }
+  }
+
+  if (buf) out.push(buf);
+  return out.length ? out : [''];
+}
+
+/**
+ * Convenience wrapper used by the scheduler, the UI preview and /report:
+ * reads the sheet once, builds the report, returns the message parts too.
+ */
+function composeReport_(overrides) {
+  overrides = overrides || {};
+  var cfg = getConfig_();
+  var tz = cfg.timezone || DEFAULT_CONFIG.timezone;
+  var tasks = readTasks_();
+
+  var opts = {
+    heading: overrides.heading !== undefined ? overrides.heading : cfg.heading,
+    todayIso: overrides.todayIso || isoDate_(new Date(), tz),
+    includeDone: overrides.includeDone !== undefined ? truthy_(overrides.includeDone) : truthy_(cfg.includeDone),
+    subItemMode: overrides.subItemMode || cfg.subItemMode || 'all'
+  };
+
+  var report = buildReport_(tasks, opts);
+  report.parts = splitForTelegram_(report.heading, report.blocks, SAFE_LIMIT);
+  report.opts = opts;
+  return report;
+}
+
+
+// ----- Import.gs ---------------------------------------------------
+/**
+ * Import.gs — brings your old data across.
+ *
+ * Expects the JSON backup from the old tool: an array of
+ *   { id, title, deadline, status, note, subs, updates }
+ *
+ * It is deliberately forgiving about shapes, because exports from a hand-built
+ * tool vary: `subs` may be strings or objects, `updates` may use `note` or
+ * `newNote`, deadlines may be written any of several ways.
+ *
+ * Easiest route: open the web app, go to Settings, paste the JSON into the
+ * Import box and press Import. Everything below powers that button, and can
+ * also be called from the editor.
+ */
+
+/**
+ * Imports tasks from a JSON string.
+ *
+ * mode 'merge'   — keeps existing tasks, skips any whose id is already present
+ * mode 'replace' — clears the Tasks tab first (history in Updates is kept)
+ *
+ * Returns a summary object describing exactly what happened.
+ */
+function importFromJsonText(jsonText, mode) {
+  var cfg = getConfig_();
+  var tz = cfg.timezone;
+  mode = String(mode || 'merge').toLowerCase() === 'replace' ? 'replace' : 'merge';
+
+  var raw = safeJsonParse_(jsonText, null);
+  if (raw === null) {
+    throw new Error('That is not valid JSON. Copy the whole file contents, including the opening [ and closing ].');
+  }
+
+  // Accept a bare array, or an object wrapping one (e.g. { tasks: [...] }).
+  var incoming = Array.isArray(raw) ? raw : (Array.isArray(raw.tasks) ? raw.tasks : null);
+  if (!incoming) {
+    throw new Error('Expected a list of tasks. The file should start with [ and contain objects with a "title".');
+  }
+
+  var existing = mode === 'replace' ? [] : readTasks_(tz);
+  var seenIds = {};
+  for (var i = 0; i < existing.length; i++) seenIds[existing[i].id] = true;
+
+  var maxOrder = 0;
+  for (var m = 0; m < existing.length; m++) {
+    if (existing[m].sortOrder > maxOrder) maxOrder = existing[m].sortOrder;
+  }
+
+  var stamp = isoStamp_(new Date(), tz);
+  var historyRows = [];
+  var imported = 0;
+  var skipped = 0;
+  var problems = [];
+
+  for (var n = 0; n < incoming.length; n++) {
+    var item = incoming[n];
+    if (!item || typeof item !== 'object') { skipped++; continue; }
+
+    var title = stripControl_(clean_(item.title || item.name, LIMITS.title));
+    if (!title) {
+      skipped++;
+      problems.push('Row ' + (n + 1) + ': no title, skipped.');
+      continue;
+    }
+
+    // Keep the original id when it is usable, so the imported history lines up.
+    var id = clean_(item.id, 64).replace(/[^A-Za-z0-9_\-]/g, '');
+    if (!id || seenIds[id]) {
+      if (id && seenIds[id]) { skipped++; continue; } // already imported — do not duplicate
+      id = uid_('t');
+    }
+    seenIds[id] = true;
+
+    var deadline = '';
+    if (item.deadline) {
+      deadline = parseDateInput_(item.deadline, tz);
+      if (!deadline) problems.push('Row ' + (n + 1) + ' ("' + title.slice(0, 30) + '"): could not read the deadline "' + item.deadline + '", left blank.');
+    }
+
+    maxOrder++;
+    var task = {
+      id: id,
+      title: title,
+      deadline: deadline,
+      status: normalizeStatus_(item.status),
+      note: stripControl_(clean_(item.note || item.statusNote, LIMITS.note)),
+      subs: normalizeSubs_(item.subs || item.subItems || item.children),
+      created: normalizeStampInput_(item.created, tz) || stamp,
+      updated: normalizeStampInput_(item.updated, tz) || stamp,
+      sortOrder: Number(item.sortOrder) || maxOrder,
+      archived: truthy_(item.archived)
+    };
+
+    existing.push(task);
+    imported++;
+
+    // Carry the note history across so "how long has this been sitting?" still
+    // has an answer after the move.
+    var updates = item.updates || item.history;
+    if (Array.isArray(updates)) {
+      for (var u = 0; u < updates.length; u++) {
+        var entry = updates[u];
+        if (!entry) continue;
+        if (typeof entry === 'string') {
+          historyRows.push({ taskId: id, date: stamp, oldNote: '', newNote: clean_(entry, LIMITS.note) });
+          continue;
+        }
+        historyRows.push({
+          taskId: id,
+          date: normalizeStampInput_(entry.date || entry.at || entry.timestamp, tz) || stamp,
+          oldNote: clean_(entry.oldNote || entry.from || '', LIMITS.note),
+          newNote: clean_(entry.newNote !== undefined ? entry.newNote : (entry.note !== undefined ? entry.note : entry.to), LIMITS.note)
+        });
+      }
+    }
+  }
+
+  // Two writes total, regardless of how many tasks came in.
+  writeTasks_(existing);
+  appendUpdates_(historyRows);
+
+  var summary = {
+    imported: imported,
+    skipped: skipped,
+    historyRows: historyRows.length,
+    totalNow: existing.length,
+    mode: mode,
+    problems: problems.slice(0, 20)
+  };
+
+  logEvent_('import', 'Imported ' + imported + ' task(s), skipped ' + skipped + ', ' + historyRows.length + ' history row(s), mode=' + mode + '.', 0);
+  return summary;
+}
+
+/**
+ * Accepts whatever the old tool wrote for a timestamp and returns
+ * 'yyyy-MM-dd HH:mm:ss', or '' when it cannot be read.
+ */
+function normalizeStampInput_(value, tz) {
+  if (!value) return '';
+
+  if (Object.prototype.toString.call(value) === '[object Date]') {
+    return isNaN(value.getTime()) ? '' : isoStamp_(value, tz);
+  }
+
+  var s = String(value).trim();
+  if (!s) return '';
+
+  // Already in our format.
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s;
+
+  // A plain date — pin it to midnight.
+  if (isIsoDate_(s)) return s + ' 00:00:00';
+
+  // An ISO 8601 timestamp or anything Date can parse.
+  var parsed = new Date(s);
+  if (!isNaN(parsed.getTime())) return isoStamp_(parsed, tz);
+
+  // One of the human date forms.
+  var asDate = parseDateInput_(s, tz);
+  return asDate ? asDate + ' 00:00:00' : '';
+}
+
+/**
+ * A worked example you can run from the editor to see the import in action
+ * without touching your real backup. Adds three tasks matching the sample
+ * report, so you can immediately check the format end to end.
+ */
+function importSampleData() {
+  var sample = [
+    {
+      id: 'sample1', title: 'Wooden A Stand — Google Review', deadline: '2026-08-14', status: 'progress',
+      note: 'PO is processing and now starting to work with supplier to make sure the QR on the wooden stand is working.',
+      subs: [], updates: []
+    },
+    {
+      id: 'sample2', title: 'GIA Directory Unit', deadline: '2026-08-08', status: 'hold',
+      note: 'Tomorrow will go to put the mock on each unit, ensure all the mock and design is correct.',
+      subs: ['G1109 — 88 Pawnshop Co., Ltd.', 'GIA 36F — SASC Study Abroad Service Centre'],
+      updates: [{ date: '2026-08-05', oldNote: '', newNote: 'Waiting for the supplier quotation.' }]
+    },
+    {
+      id: 'sample3', title: 'Check the Sabay logo removal on pylon', deadline: '2026-08-14', status: 'pending',
+      note: 'On Pending.', subs: [], updates: []
+    }
+  ];
+
+  var result = importFromJsonText(JSON.stringify(sample), 'merge');
+  console.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/**
+ * Exports everything as a JSON backup string, in the same shape the importer
+ * accepts. Use it before an import, or to move to another Sheet.
+ */
+function exportAsJson() {
+  var cfg = getConfig_();
+  var tasks = readTasks_(cfg.timezone);
+
+  // One read of the whole Updates tab, then grouped in memory.
+  var sh = updatesSheet_();
+  var last = sh.getLastRow();
+  var byTask = {};
+
+  if (last >= 2) {
+    var values = sh.getRange(2, 1, last - 1, UPDATE_HEADERS.length).getValues();
+    for (var i = 0; i < values.length; i++) {
+      var taskId = String(values[i][1]).trim();
+      if (!taskId) continue;
+      if (!byTask[taskId]) byTask[taskId] = [];
+      byTask[taskId].push({
+        date: values[i][2] instanceof Date ? isoStamp_(values[i][2], cfg.timezone) : String(values[i][2]),
+        oldNote: String(values[i][3] == null ? '' : values[i][3]),
+        newNote: String(values[i][4] == null ? '' : values[i][4])
+      });
+    }
+  }
+
+  var out = tasks.map(function (t) {
+    return {
+      id: t.id, title: t.title, deadline: t.deadline, status: t.status, note: t.note,
+      subs: t.subs, created: t.created, updated: t.updated,
+      sortOrder: t.sortOrder, archived: t.archived,
+      updates: byTask[t.id] || []
+    };
+  });
+
+  var json = JSON.stringify(out, null, 2);
+  console.log(json);
+  return json;
+}
+
+
+// ----- Code.gs -----------------------------------------------------
+/**
+ * Code.gs — the entry points: the web page, the Sheet menu, and every function
+ * the browser is allowed to call.
+ *
+ * Everything the UI calls is named api* and follows one rule: it never throws.
+ * It returns { ok: true, data: ... } or { ok: false, error: "plain English" }.
+ * That way the page can always show something useful instead of failing
+ * silently, and can never claim a save succeeded when it did not.
+ */
+
+// ---------------------------------------------------------------------------
+// Web app
+// ---------------------------------------------------------------------------
+
+/**
+ * Serves the tracker UI.
+ *
+ * Optional lock: if you set a Script Property called UI_ACCESS_KEY, the page
+ * will only open at <your web app URL>?k=<that key>. Worth doing, because the
+ * two-way Telegram commands require the deployment to be readable by "Anyone
+ * with the link", and this stops a guessed link from showing your task list.
+ */
+function doGet(e) {
+  var accessKey = PropertiesService.getScriptProperties().getProperty('UI_ACCESS_KEY');
+  if (accessKey) {
+    var supplied = e && e.parameter ? e.parameter.k : '';
+    if (String(supplied) !== String(accessKey)) {
+      return HtmlService.createHtmlOutput(
+        '<div style="font:16px system-ui;padding:40px;text-align:center">' +
+        '<h2>Not available</h2><p>This link is not complete.</p></div>'
+      ).setTitle('Daily Work Tracker');
+    }
+  }
+
+  var template = HtmlService.createTemplateFromFile('Index');
+
+  // Hand the first load of data to the page inline, so it paints immediately
+  // instead of waiting for a second round trip.
+  try {
+    template.boot = inlineJson_(apiBootstrap());
+  } catch (err) {
+    template.boot = inlineJson_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+
+  return template.evaluate()
+    .setTitle('Daily Work Tracker')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
+}
+
+/**
+ * JSON for embedding inside an inline script block.
+ *
+ * Every "<" is escaped, because a task titled with a literal closing script tag
+ * would otherwise end the script element early and break the whole page. Inside
+ * JSON, "<" only ever appears within a string, where the escaped form means
+ * exactly the same thing — so the data is unchanged, only the transport is
+ * made safe.
+ */
+function inlineJson_(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
+/** Adds a menu inside the Sheet, so the common jobs need no code editor. */
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('Daily Tracker')
+      .addItem('Open tracker (web app URL)', 'showWebAppUrl')
+      .addSeparator()
+      .addItem('Send report now', 'menuSendNow')
+      .addItem('Send test message', 'sendTestMessage')
+      .addItem('Check schedule health', 'menuCheckSchedule')
+      .addSeparator()
+      .addItem('Set up / repair triggers', 'menuSetupTriggers')
+      .addItem('Find my Telegram chat ID', 'menuFindChatId')
+      .addToUi();
+  } catch (e) {
+    // onOpen also runs in contexts without a UI; ignore.
+  }
+}
+
+function menuSendNow() { alertResult_(function () { var r = sendReportNow({}); return 'Sent ' + r.messages + ' message(s).'; }); }
+function menuCheckSchedule() { alertResult_(checkScheduleNow); }
+function menuSetupTriggers() { alertResult_(setupTriggers); }
+function menuFindChatId() { alertResult_(findMyChatId); }
+
+function showWebAppUrl() {
+  var url = getWebAppUrl_();
+  alertResult_(function () {
+    return url ? 'Your tracker is at:\n\n' + url : 'Not deployed yet. See SETUP.md step 7 (Deploy > New deployment > Web app).';
+  });
+}
+
+function alertResult_(fn) {
+  var ui;
+  try { ui = SpreadsheetApp.getUi(); } catch (e) { return; }
+  try {
+    ui.alert(String(fn()));
+  } catch (err) {
+    ui.alert('Problem: ' + String(err && err.message ? err.message : err));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Functions the browser calls with google.script.run
+// ---------------------------------------------------------------------------
+
+/** Wraps a server call so the UI always gets a predictable shape. */
+function apiRun_(label, fn) {
+  try {
+    clearConfigCache_();
+    return { ok: true, data: fn() };
+  } catch (err) {
+    var message = scrubSecrets_(String(err && err.message ? err.message : err));
+    console.error(label + ' failed: ' + message);
+    return { ok: false, error: message };
+  }
+}
+
+/** Everything the page needs on first paint. */
+function apiBootstrap() {
+  return apiRun_('apiBootstrap', function () {
+    initSheetsIfNeeded_();
+    var cfg = getConfigCached_();
+    var tz = cfg.timezone || DEFAULT_CONFIG.timezone;
+    var todayIso = isoDate_(new Date(), tz);
+    var tasks = readTasks_(tz);
+    var status = getTriggerStatus_();
+
+    return {
+      today: todayIso,
+      todayLabel: formatLongDate_(todayIso),
+      timezone: tz,
+      version: APP_VERSION,
+      tasks: decorateTasks_(tasks, todayIso),
+      config: publicConfig_(cfg),
+      log: readLog_(10),
+      health: {
+        hasToken: hasTelegramToken_(),
+        hasChatId: !!cfg.chatId,
+        dailyTrigger: status.daily,
+        hourlyTrigger: status.hourly,
+        webAppUrl: getWebAppUrl_()
+      }
+    };
+  });
+}
+
+/** Config as the browser is allowed to see it. No secrets pass through here. */
+function publicConfig_(cfg) {
+  return {
+    heading: cfg.heading,
+    sendTime: cfg.sendTime,
+    timezone: cfg.timezone,
+    weekdaysOnly: truthy_(cfg.weekdaysOnly),
+    includeDone: truthy_(cfg.includeDone),
+    chatId: cfg.chatId,
+    enabled: truthy_(cfg.enabled),
+    webhookEnabled: truthy_(cfg.webhookEnabled),
+    subItemMode: cfg.subItemMode,
+    catchUpHours: Number(cfg.catchUpHours) || 4,
+    lastSent: cfg.lastSent
+  };
+}
+
+function apiListTasks() {
+  return apiRun_('apiListTasks', function () {
+    var cfg = getConfigCached_();
+    var todayIso = isoDate_(new Date(), cfg.timezone);
+    return { today: todayIso, tasks: decorateTasks_(readTasks_(cfg.timezone), todayIso) };
+  });
+}
+
+function apiCreateTask(payload) {
+  return apiRun_('apiCreateTask', function () {
+    var cfg = getConfigCached_();
+    var task = createTask_(payload);
+    return decorateTasks_([task], isoDate_(new Date(), cfg.timezone))[0];
+  });
+}
+
+function apiUpdateTask(payload) {
+  return apiRun_('apiUpdateTask', function () {
+    var cfg = getConfigCached_();
+    var task = updateTask_(payload);
+    return decorateTasks_([task], isoDate_(new Date(), cfg.timezone))[0];
+  });
+}
+
+function apiDeleteTask(id) {
+  return apiRun_('apiDeleteTask', function () {
+    return deleteTask_(id); // the raw snapshot, for Undo
+  });
+}
+
+function apiRestoreTask(snapshot) {
+  return apiRun_('apiRestoreTask', function () {
+    var cfg = getConfigCached_();
+    var task = restoreTask_(snapshot);
+    return decorateTasks_([task], isoDate_(new Date(), cfg.timezone))[0];
+  });
+}
+
+function apiGetHistory(taskId) {
+  return apiRun_('apiGetHistory', function () {
+    if (!taskId) throw new Error('No task was selected.');
+    return readUpdatesForTask_(taskId);
+  });
+}
+
+/** Saves settings. Changing the send time or timezone reinstalls the triggers. */
+function apiSaveConfig(patch) {
+  return apiRun_('apiSaveConfig', function () {
+    if (!patch || typeof patch !== 'object') throw new Error('No settings were received.');
+
+    var before = getConfigCached_();
+    var clean = {};
+
+    Object.keys(patch).forEach(function (key) {
+      if (USER_EDITABLE_CONFIG.indexOf(key) === -1) return; // ignore anything internal
+      var value = patch[key];
+
+      switch (key) {
+        case 'heading':
+          clean.heading = stripControl_(clean_(value, LIMITS.heading));
+          if (!clean.heading) throw new Error('The report heading cannot be empty.');
+          break;
+        case 'sendTime':
+          parseHour_(value); // throws with a readable message if malformed
+          clean.sendTime = normalizeSendTime_(value);
+          break;
+        case 'timezone':
+          var tz = clean_(value, 64);
+          if (!tz) throw new Error('The timezone cannot be empty.');
+          // Reject anything Utilities cannot use, before it breaks the trigger.
+          try { Utilities.formatDate(new Date(), tz, 'yyyy'); }
+          catch (e) { throw new Error('"' + tz + '" is not a timezone Google recognises. Try Asia/Phnom_Penh.'); }
+          clean.timezone = tz;
+          break;
+        case 'chatId':
+          var chatId = clean_(value, LIMITS.chatId);
+          if (chatId && !/^-?\d+$/.test(chatId)) {
+            throw new Error('A Telegram chat ID is a number, like 123456789 or -1001234567890.');
+          }
+          clean.chatId = chatId;
+          break;
+        case 'catchUpHours':
+          var hours = Number(value);
+          if (!(hours >= 1 && hours <= 12)) throw new Error('The retry window must be between 1 and 12 hours.');
+          clean.catchUpHours = String(Math.round(hours));
+          break;
+        case 'subItemMode':
+          clean.subItemMode = String(value).toLowerCase() === 'open' ? 'open' : 'all';
+          break;
+        default:
+          clean[key] = boolText_(value); // weekdaysOnly, includeDone, enabled, webhookEnabled
+      }
+    });
+
+    var after = setConfig_(clean);
+    clearConfigCache_();
+
+    // The trigger is created with a fixed hour and timezone baked in, so it has
+    // to be rebuilt when either of those changes — otherwise the setting would
+    // look saved but the report would keep arriving at the old time.
+    var rescheduled = false;
+    if ((clean.sendTime && clean.sendTime !== before.sendTime) ||
+        (clean.timezone && clean.timezone !== before.timezone)) {
+      try {
+        setupTriggers();
+        rescheduled = true;
+      } catch (e) {
+        throw new Error('Settings saved, but the schedule could not be updated: ' + e.message);
+      }
+    }
+
+    return { config: publicConfig_(after), rescheduled: rescheduled };
+  });
+}
+
+/** Builds the report without sending it, for the preview panel. */
+function apiPreviewReport(overrides) {
+  return apiRun_('apiPreviewReport', function () {
+    var report = composeReport_(overrides || {});
+    return {
+      text: report.text,
+      parts: report.parts.length,
+      characters: report.text.length,
+      taskCount: report.taskCount
+    };
+  });
+}
+
+function apiSendNow(overrides) {
+  return apiRun_('apiSendNow', function () {
+    return sendReportNow(overrides || {});
+  });
+}
+
+function apiGetLog(limit) {
+  return apiRun_('apiGetLog', function () {
+    return readLog_(Math.min(Number(limit) || 10, 50));
+  });
+}
+
+function apiImportJson(jsonText, mode) {
+  return apiRun_('apiImportJson', function () {
+    return importFromJsonText(jsonText, mode);
+  });
+}
+
+function apiExportJson() {
+  return apiRun_('apiExportJson', function () {
+    return exportAsJson();
+  });
+}
+
+/**
+ * Creates the tabs on first use only. getSheet_ is cheap when the tab already
+ * exists (one lookup, no writes), so this is safe to call on every load.
+ */
+function initSheetsIfNeeded_() {
+  tasksSheet_();
+  updatesSheet_();
+  configSheet_();
+  logSheet_();
+}
+
+
+// ==========================================================================
+// Storage: an in-memory copy of what the Sheet would hold, kept in
+// localStorage so your edits survive a reload. These four functions are the
+// entire seam between the real code and the browser.
+// ==========================================================================
+
+var DEMO_KEY = 'daily-work-tracker-preview-v1';
+var DEMO = null;
+
+function demoSeed_() {
+  var tz = 'Asia/Phnom_Penh';
+  var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var day = function (n) { return addDaysIso_(today, n); };
+  var at = function (n) { return addDaysIso_(today, n) + ' 09:12:04'; };
+
+  var config = {};
+  Object.keys(DEFAULT_CONFIG).forEach(function (k) { config[k] = DEFAULT_CONFIG[k]; });
+  config.chatId = '123456789';
+  config.lastSent = day(-1);
+
+  return {
+    config: config,
+    tasks: [
+      {
+        id: 'demo1', title: 'Wooden A Stand — Google Review', deadline: day(1), status: 'progress',
+        note: 'PO is processing and now starting to work with supplier to make sure the QR on the wooden stand is working.',
+        subs: [], created: at(-9), updated: at(-1), sortOrder: 1, archived: false
+      },
+      {
+        id: 'demo2', title: 'GIA Directory Unit', deadline: day(-1), status: 'hold',
+        note: 'Tomorrow will go to put the mock on each unit, ensure all the mock and design is correct.',
+        subs: [
+          { id: 's1', text: 'G1109 — 88 Pawnshop Co., Ltd.', done: true },
+          { id: 's2', text: 'GIA 36F — SASC Study Abroad Service Centre', done: false },
+          { id: 's3', text: 'GIA 21B — Mekong Trading Co.', done: false }
+        ],
+        created: at(-12), updated: at(-2), sortOrder: 2, archived: false
+      },
+      {
+        id: 'demo3', title: 'Check the Sabay logo removal on pylon', deadline: day(1), status: 'pending',
+        note: 'On Pending.', subs: [], created: at(-6), updated: at(-6), sortOrder: 3, archived: false
+      },
+      {
+        id: 'demo4', title: 'Lift lobby background panels — L3 and L7', deadline: day(3), status: 'progress',
+        note: 'Artwork approved. Printer confirmed installation for the weekend shift.',
+        subs: [
+          { id: 's4', text: 'Level 3 — north lift bank', done: true },
+          { id: 's5', text: 'Level 7 — south lift bank', done: false }
+        ],
+        created: at(-4), updated: at(0), sortOrder: 4, archived: false
+      },
+      {
+        id: 'demo5', title: 'Pylon sign repaint — supplier quotation', deadline: '', status: 'hold',
+        note: 'Waiting on the second quotation before raising the PO.',
+        subs: [], created: at(-15), updated: at(-3), sortOrder: 5, archived: false
+      },
+      {
+        id: 'demo6', title: 'Level 12 tenant directory update', deadline: day(-5), status: 'done',
+        note: 'Installed and signed off.', subs: [], created: at(-20), updated: at(-5), sortOrder: 6, archived: false
+      }
+    ],
+    updates: [
+      { id: 'u1', taskId: 'demo2', date: at(-12), oldNote: '', newNote: 'Received the unit list from building management.' },
+      { id: 'u2', taskId: 'demo2', date: at(-7), oldNote: 'Received the unit list from building management.', newNote: 'Waiting for the supplier quotation.' },
+      { id: 'u3', taskId: 'demo2', date: at(-2), oldNote: 'Waiting for the supplier quotation.', newNote: 'Tomorrow will go to put the mock on each unit, ensure all the mock and design is correct.' },
+      { id: 'u4', taskId: 'demo1', date: at(-9), oldNote: '', newNote: 'PO raised, waiting for approval.' },
+      { id: 'u5', taskId: 'demo1', date: at(-1), oldNote: 'PO raised, waiting for approval.', newNote: 'PO is processing and now starting to work with supplier to make sure the QR on the wooden stand is working.' },
+      { id: 'u6', taskId: 'demo5', date: at(-3), oldNote: '', newNote: 'Waiting on the second quotation before raising the PO.' }
+    ],
+    log: [
+      { timestamp: at(-4), outcome: 'success', detail: 'Sent 5 task(s) in 1 message(s) [daily-trigger].', messageCount: 1 },
+      { timestamp: at(-3), outcome: 'success', detail: 'Sent 5 task(s) in 1 message(s) [daily-trigger].', messageCount: 1 },
+      { timestamp: at(-2), outcome: 'failed', detail: 'Telegram sendMessage failed: Bad Gateway [daily-trigger].', messageCount: 0 },
+      { timestamp: at(-2), outcome: 'success', detail: 'Sent 5 task(s) in 1 message(s) [hourly-catchup].', messageCount: 1 },
+      { timestamp: at(-1), outcome: 'success', detail: 'Sent 6 task(s) in 1 message(s) [daily-trigger].', messageCount: 1 }
+    ]
+  };
+}
+
+function demoSave_() {
+  try { localStorage.setItem(DEMO_KEY, JSON.stringify(DEMO)); } catch (e) {}
+}
+
+function demoLoad_() {
+  try {
+    var raw = localStorage.getItem(DEMO_KEY);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (parsed && parsed.tasks && parsed.config) return parsed;
+    }
+  } catch (e) {}
+  return demoSeed_();
+}
+
+DEMO = demoLoad_();
+
+function demoReset_() {
+  DEMO = demoSeed_();
+  demoSave_();
+  location.reload();
+}
+
+// --- the seam: these replace the Sheet, and nothing else changes ------------
+function readTasks_() { return JSON.parse(JSON.stringify(DEMO.tasks)); }
+function writeTasks_(tasks) { DEMO.tasks = JSON.parse(JSON.stringify(tasks)); demoSave_(); }
+
+function appendUpdates_(entries) {
+  if (!entries || !entries.length) return;
+  entries.forEach(function (e) {
+    DEMO.updates.push({ id: e.id || uid_('u'), taskId: e.taskId, date: e.date, oldNote: e.oldNote || '', newNote: e.newNote || '' });
+  });
+  demoSave_();
+}
+
+function readUpdatesForTask_(taskId) {
+  return DEMO.updates.filter(function (u) { return String(u.taskId) === String(taskId); }).slice().reverse();
+}
+
+function getConfig_() {
+  var c = {};
+  Object.keys(DEMO.config).forEach(function (k) { c[k] = DEMO.config[k]; });
+  c.subItemMode = String(c.subItemMode).toLowerCase() === 'open' ? 'open' : 'all';
+  return c;
+}
+
+function setConfig_(patch) {
+  Object.keys(patch).forEach(function (k) { DEMO.config[k] = patch[k]; });
+  _configCache = null;
+  demoSave_();
+  return getConfig_();
+}
+
+function logEvent_(outcome, detail, count) {
+  DEMO.log.push({
+    timestamp: isoStamp_(new Date(), DEMO.config.timezone),
+    outcome: String(outcome),
+    detail: String(detail == null ? '' : detail),
+    messageCount: Number(count) || 0
+  });
+  if (DEMO.log.length > LOG_MAX_ROWS) DEMO.log = DEMO.log.slice(-LOG_MAX_ROWS);
+  demoSave_();
+}
+
+function readLog_(limit) { return DEMO.log.slice(-(Number(limit) || 10)).reverse(); }
+
+// --- things that need Google services, reported honestly -------------------
+function initSheetsIfNeeded_() {}
+function getTriggerStatus_() { return { daily: true, hourly: true, count: 2 }; }
+function hasTelegramToken_() { return true; }
+function getWebAppUrl_() { return ''; }
+function setupTriggers() { return 'Preview: the schedule would be rebuilt here.'; }
+
+function exportAsJson() {
+  var byTask = {};
+  DEMO.updates.forEach(function (u) {
+    if (!byTask[u.taskId]) byTask[u.taskId] = [];
+    byTask[u.taskId].push({ date: u.date, oldNote: u.oldNote, newNote: u.newNote });
+  });
+  return JSON.stringify(DEMO.tasks.map(function (t) {
+    return {
+      id: t.id, title: t.title, deadline: t.deadline, status: t.status, note: t.note,
+      subs: t.subs, created: t.created, updated: t.updated,
+      sortOrder: t.sortOrder, archived: t.archived, updates: byTask[t.id] || []
+    };
+  }), null, 2);
+}
+
+/**
+ * "Send now" in the preview: it builds the real report and records it, but
+ * nothing leaves the page. The Send log says so in as many words, so the
+ * preview never implies a message was delivered.
+ */
+function sendReportNow(overrides) {
+  overrides = overrides || {};
+  var report = composeReport_(overrides);
+  var patch = { lastListIds: JSON.stringify(report.ids) };
+  if (truthy_(overrides.markAsSent)) patch.lastSent = isoDate_(new Date(), DEMO.config.timezone);
+  setConfig_(patch);
+  logEvent_('preview', 'Preview only — nothing was sent to Telegram. The report would have been ' +
+    report.taskCount + ' task(s) in ' + report.parts.length + ' message(s).', report.parts.length);
+  return { sent: true, messages: report.parts.length, taskCount: report.taskCount, text: report.text };
+}
+
+// ==========================================================================
+// google.script.run stand-in. Each access returns a fresh runner, so the
+// page's existing withSuccessHandler / withFailureHandler chain works
+// unchanged. The small delay makes the saving indicator visible, as it is
+// against the real server.
+// ==========================================================================
+var DEMO_API = ['apiBootstrap', 'apiListTasks', 'apiCreateTask', 'apiUpdateTask', 'apiDeleteTask',
+  'apiRestoreTask', 'apiGetHistory', 'apiSaveConfig', 'apiPreviewReport', 'apiSendNow',
+  'apiGetLog', 'apiImportJson', 'apiExportJson'];
+
+function demoRunner_() {
+  var onSuccess = function () {};
+  var onFailure = function () {};
+  var runner = {
+    withSuccessHandler: function (f) { onSuccess = f; return runner; },
+    withFailureHandler: function (f) { onFailure = f; return runner; }
+  };
+  DEMO_API.forEach(function (name) {
+    runner[name] = function () {
+      var args = Array.prototype.slice.call(arguments);
+      setTimeout(function () {
+        try { onSuccess(window[name].apply(null, args)); }
+        catch (err) { onFailure(err); }
+      }, 180);
+    };
+  });
+  return runner;
+}
+
+window.google = { script: { get run() { return demoRunner_(); } } };
+
+</script>
+<script>
+// ===========================================================================
+// State
+// ===========================================================================
+var BOOT = apiBootstrap();
+
+var state = {
+  tasks: [],
+  config: {},
+  health: {},
+  log: [],
+  today: '',
+  groupBy: 'status',
+  filter: 'all',
+  search: '',
+  editingId: null,
+  editingSubs: [],
+  pendingUndo: null,
+  undoTimer: null,
+  previewTimer: null
+};
+
+var UI_STATUS_LABEL = { progress: 'In Progress', hold: 'On Hold', pending: 'Pending', done: 'Done' };
+var STATUS_ORDER = ['progress', 'hold', 'pending', 'done'];
+
+// ===========================================================================
+// Server plumbing
+// ===========================================================================
+
+/** Promise wrapper around google.script.run. */
+function callServer(fn, args) {
+  return new Promise(function (resolve, reject) {
+    google.script.run
+      .withSuccessHandler(function (result) {
+        // Every api* function returns { ok, data } or { ok:false, error }.
+        if (result && result.ok === false) reject(new Error(result.error || 'The server rejected that.'));
+        else resolve(result && result.ok ? result.data : result);
+      })
+      .withFailureHandler(function (err) {
+        reject(new Error(err && err.message ? err.message : 'Could not reach the server. Check your connection.'));
+      })[fn].apply(null, args || []);
+  });
+}
+
+/**
+ * Runs a server call with the saving indicator shown throughout. Any failure is
+ * surfaced to the user and re-thrown, so callers can roll back optimistic edits.
+ */
+function saving(label, fn, args) {
+  showSave(label || 'Saving…', '');
+  return callServer(fn, args).then(function (data) {
+    showSave('Saved', 'ok');
+    return data;
+  }).catch(function (err) {
+    showSave(err.message, 'error');
+    throw err;
+  });
+}
+
+var saveTimer = null;
+function showSave(text, kind) {
+  var el = document.getElementById('saveState');
+  el.textContent = text;
+  el.className = 'show' + (kind === 'error' ? ' error' : '');
+  clearTimeout(saveTimer);
+  // Errors stay put until the next action; successes fade.
+  if (kind !== 'error') {
+    saveTimer = setTimeout(function () { el.className = ''; }, kind === 'ok' ? 1400 : 12000);
+  }
+}
+
+// ===========================================================================
+// Date helpers — mirror the server, using the server's idea of "today" so the
+// phone's own clock and timezone can never shift a deadline.
+// ===========================================================================
+
+function isoToDay(iso) {
+  var p = String(iso).split('-');
+  return Math.floor(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000);
+}
+function daysUntil(iso) {
+  if (!iso) return null;
+  return isoToDay(iso) - isoToDay(state.today);
+}
+function addDays(iso, n) {
+  var d = new Date(isoToDay(iso) * 86400000 + n * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+function shortDate(iso) {
+  if (!iso) return '';
+  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var p = iso.split('-');
+  return (+p[2]) + ' ' + months[+p[1] - 1] + ' ' + (+p[0]);
+}
+function daysLabel(iso) {
+  var d = daysUntil(iso);
+  if (d === null) return '';
+  if (d === 0) return 'today';
+  if (d === 1) return 'tomorrow';
+  if (d < 0) return Math.abs(d) + (Math.abs(d) === 1 ? ' day late' : ' days late');
+  return 'in ' + d + ' days';
+}
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// ===========================================================================
+// Rendering
+// ===========================================================================
+
+function visibleTasks() {
+  var q = state.search.trim().toLowerCase();
+
+  return state.tasks.filter(function (t) {
+    if (t.archived) return false;
+
+    if (q) {
+      var hay = (t.title + ' ' + (t.note || '') + ' ' +
+        (t.subs || []).map(function (s) { return s.text; }).join(' ')).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+
+    var d = daysUntil(t.deadline);
+    switch (state.filter) {
+      case 'overdue': return t.status !== 'done' && d !== null && d < 0;
+      case 'soon':    return t.status !== 'done' && d !== null && d >= 0 && d <= 3;
+      case 'open':    return t.status !== 'done';
+      case 'done':    return t.status === 'done';
+      default:        return true;
+    }
+  });
+}
+
+function render() {
+  renderCounters();
+  renderTasks();
+  document.getElementById('groupBtn').textContent = state.groupBy === 'status' ? 'By status' : 'By deadline';
+}
+
+function renderCounters() {
+  var open = 0, done = 0, overdue = 0, soon = 0;
+
+  state.tasks.forEach(function (t) {
+    if (t.archived) return;
+    if (t.status === 'done') { done++; return; }
+    open++;
+    var d = daysUntil(t.deadline);
+    if (d === null) return;
+    if (d < 0) overdue++;
+    else if (d <= 3) soon++;
+  });
+
+  var defs = [
+    { key: 'overdue', n: overdue, label: 'Overdue', cls: 'overdue' },
+    { key: 'soon', n: soon, label: 'Due ≤ 3 days', cls: 'soon' },
+    { key: 'open', n: open, label: 'Open', cls: '' },
+    { key: 'done', n: done, label: 'Done', cls: '' }
+  ];
+
+  document.getElementById('counters').innerHTML = defs.map(function (d) {
+    return '<div class="counter ' + d.cls + (state.filter === d.key ? ' on' : '') +
+      '" onclick="setFilter(\'' + d.key + '\')"><div class="n">' + d.n +
+      '</div><div class="k">' + d.label + '</div></div>';
+  }).join('');
+}
+
+function groupTasks(tasks) {
+  var groups = [];
+
+  if (state.groupBy === 'status') {
+    STATUS_ORDER.forEach(function (s) {
+      var inGroup = tasks.filter(function (t) { return t.status === s; });
+      inGroup.sort(byDeadlineThenTitle);
+      if (inGroup.length) groups.push({ title: UI_STATUS_LABEL[s], tasks: inGroup });
+    });
+    return groups;
+  }
+
+  var buckets = [
+    { title: 'Overdue', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d !== null && d < 0; } },
+    { title: 'Due today', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d === 0; } },
+    { title: 'This week', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d !== null && d >= 1 && d <= 7; } },
+    { title: 'Later', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d !== null && d > 7; } },
+    { title: 'No deadline', test: function (t) { return t.status !== 'done' && !t.deadline; } },
+    { title: 'Done', test: function (t) { return t.status === 'done'; } }
+  ];
+
+  buckets.forEach(function (b) {
+    var inGroup = tasks.filter(b.test);
+    inGroup.sort(byDeadlineThenTitle);
+    if (inGroup.length) groups.push({ title: b.title, tasks: inGroup });
+  });
+  return groups;
+}
+
+function byDeadlineThenTitle(a, b) {
+  var da = a.deadline || '9999-99-99';
+  var db = b.deadline || '9999-99-99';
+  if (da !== db) return da < db ? -1 : 1;
+  return a.title.localeCompare(b.title);
+}
+
+function renderTasks() {
+  var tasks = visibleTasks();
+  var host = document.getElementById('taskList');
+
+  if (!tasks.length) {
+    host.innerHTML = '<div class="empty">' +
+      (state.search || state.filter !== 'all'
+        ? 'Nothing matches. Tap the highlighted counter again to clear the filter.'
+        : 'No tasks yet. Type one in the box above and press Enter.') +
+      '</div>';
+    return;
+  }
+
+  host.innerHTML = groupTasks(tasks).map(function (g) {
+    return '<div class="group-title">' + escapeHtml(g.title) + ' · ' + g.tasks.length + '</div>' +
+      g.tasks.map(taskCard).join('');
+  }).join('');
+}
+
+function taskCard(t) {
+  var d = daysUntil(t.deadline);
+  var edge = '';
+  if (t.status !== 'done' && d !== null) {
+    if (d <= 0) edge = ' due-now';       // overdue or due today — red
+    else if (d <= 3) edge = ' due-soon'; // within three days — amber
+  }
+
+  var chips = [];
+  if (t.deadline) {
+    var chipClass = t.status === 'done' ? '' : (d <= 0 ? ' red' : (d <= 3 ? ' amber' : ''));
+    chips.push('<span class="chip' + chipClass + '">' + shortDate(t.deadline) + ' · ' + daysLabel(t.deadline) + '</span>');
+  }
+  if (t.subs && t.subs.length) {
+    var doneCount = t.subs.filter(function (s) { return s.done; }).length;
+    chips.push('<span class="chip">' + doneCount + '/' + t.subs.length + ' sub-items</span>');
+  }
+  chips.push('<span class="chip">' + UI_STATUS_LABEL[t.status] + '</span>');
+
+  return '<div class="card' + edge + (t.status === 'done' ? ' is-done' : '') + '" onclick="openEditor(\'' + t.id + '\')">' +
+    '<div class="card-head"><span class="dot ' + t.status + '"></span><span class="title">' + escapeHtml(t.title) + '</span></div>' +
+    '<div class="meta">' + chips.join('') + '</div>' +
+    (t.note ? '<div class="note">' + escapeHtml(t.note) + '</div>' : '') +
+    '</div>';
+}
+
+// ===========================================================================
+// Task actions
+// ===========================================================================
+
+function setFilter(key) {
+  state.filter = state.filter === key ? 'all' : key;
+  render();
+}
+
+function onSearch(value) {
+  state.search = value;
+  renderTasks();
+}
+
+function toggleGrouping() {
+  state.groupBy = state.groupBy === 'status' ? 'deadline' : 'status';
+  render();
+}
+
+function quickAdd() {
+  var titleEl = document.getElementById('quickTitle');
+  var dateEl = document.getElementById('quickDate');
+  var title = titleEl.value.trim();
+  if (!title) { titleEl.focus(); return; }
+
+  var payload = { title: title, deadline: dateEl.value || '', status: 'pending' };
+
+  titleEl.value = '';
+  dateEl.value = '';
+  titleEl.focus();
+
+  saving('Adding…', 'apiCreateTask', [payload]).then(function (task) {
+    state.tasks.push(task);
+    render();
+  }).catch(function () {
+    // Put the text back so nothing typed is lost when the save fails.
+    titleEl.value = title;
+  });
+}
+
+function findTask(id) {
+  for (var i = 0; i < state.tasks.length; i++) if (state.tasks[i].id === id) return state.tasks[i];
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Editor
+// ---------------------------------------------------------------------------
+
+function openEditor(id) {
+  var t = findTask(id);
+  if (!t) return;
+
+  state.editingId = id;
+  state.editingSubs = (t.subs || []).map(function (s) { return { id: s.id, text: s.text, done: !!s.done }; });
+
+  document.getElementById('editorTitle').textContent = 'Edit task';
+  document.getElementById('edTitle').value = t.title;
+  document.getElementById('edStatus').value = t.status;
+  document.getElementById('edDeadline').value = t.deadline || '';
+  document.getElementById('edNote').value = t.note || '';
+  document.getElementById('historyBox').innerHTML = '';
+  document.getElementById('historyBtn').textContent = 'Show history';
+
+  renderSubRows();
+  document.getElementById('backdrop').classList.add('on');
+  document.getElementById('sheet').scrollTop = 0;
+}
+
+function closeEditor() {
+  document.getElementById('backdrop').classList.remove('on');
+  state.editingId = null;
+}
+
+function renderSubRows() {
+  document.getElementById('edSubs').innerHTML = state.editingSubs.map(function (s, i) {
+    return '<div class="sub-row">' +
+      '<input type="checkbox" ' + (s.done ? 'checked' : '') + ' onchange="state.editingSubs[' + i + '].done = this.checked" style="width:17px;height:17px;flex:none;accent-color:var(--accent)">' +
+      '<input type="text" value="' + escapeHtml(s.text) + '" oninput="state.editingSubs[' + i + '].text = this.value" placeholder="Sub-item">' +
+      '<button class="icon-btn" onclick="removeSubRow(' + i + ')" title="Remove">×</button>' +
+      '</div>';
+  }).join('');
+}
+
+function addSubRow() {
+  state.editingSubs.push({ text: '', done: false });
+  renderSubRows();
+  var inputs = document.getElementById('edSubs').querySelectorAll('input[type=text]');
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function removeSubRow(i) {
+  state.editingSubs.splice(i, 1);
+  renderSubRows();
+}
+
+function setDeadline(offset) {
+  var el = document.getElementById('edDeadline');
+  el.value = offset === null ? '' : addDays(state.today, offset);
+}
+
+function saveEditor() {
+  var id = state.editingId;
+  if (!id) return;
+
+  var title = document.getElementById('edTitle').value.trim();
+  if (!title) {
+    showSave('A task needs a title.', 'error');
+    document.getElementById('edTitle').focus();
+    return;
+  }
+
+  var payload = {
+    id: id,
+    title: title,
+    status: document.getElementById('edStatus').value,
+    deadline: document.getElementById('edDeadline').value || '',
+    note: document.getElementById('edNote').value,
+    // id defaults to '' rather than undefined: an undefined property does not
+    // survive the trip to the server, and the server generates an id when blank.
+    subs: state.editingSubs
+      .filter(function (s) { return s.text.trim(); })
+      .map(function (s) { return { id: s.id || '', text: s.text.trim(), done: !!s.done }; })
+  };
+
+  saving('Saving…', 'apiUpdateTask', [payload]).then(function (task) {
+    var index = state.tasks.findIndex(function (t) { return t.id === task.id; });
+    if (index !== -1) state.tasks[index] = task;
+    closeEditor();
+    render();
+  });
+  // A failure leaves the editor open with the text intact, and the error shown.
+}
+
+function loadHistory() {
+  var id = state.editingId;
+  if (!id) return;
+
+  var box = document.getElementById('historyBox');
+  document.getElementById('historyBtn').textContent = 'Loading…';
+
+  callServer('apiGetHistory', [id]).then(function (rows) {
+    document.getElementById('historyBtn').textContent = 'Refresh history';
+    if (!rows.length) {
+      box.innerHTML = '<div class="history"><div class="hint">No status changes recorded yet.</div></div>';
+      return;
+    }
+    box.innerHTML = '<div class="history">' + rows.map(function (r) {
+      return '<div class="history-item">' +
+        '<div class="when">' + escapeHtml(r.date) + '</div>' +
+        '<div>' + escapeHtml(r.newNote || '(note cleared)') + '</div>' +
+        (r.oldNote ? '<div class="from">was: ' + escapeHtml(r.oldNote) + '</div>' : '') +
+        '</div>';
+    }).join('') + '</div>';
+  }).catch(function (err) {
+    document.getElementById('historyBtn').textContent = 'Show history';
+    box.innerHTML = '<div class="history"><div class="hint bad-text">' + escapeHtml(err.message) + '</div></div>';
+  });
+}
+
+/**
+ * Delete, with a six-second Undo instead of a confirm dialog.
+ * The delete happens on the server immediately — if it were merely delayed, a
+ * closed tab would leave the task alive and the UI lying about it. Undo puts
+ * the task back with its original id, so its history still matches.
+ */
+function deleteCurrent() {
+  var id = state.editingId;
+  if (!id) return;
+  var task = findTask(id);
+  if (!task) return;
+
+  closeEditor();
+
+  saving('Deleting…', 'apiDeleteTask', [id]).then(function (snapshot) {
+    state.tasks = state.tasks.filter(function (t) { return t.id !== id; });
+    render();
+    offerUndo('Deleted "' + task.title + '"', 'Undo', function () {
+      saving('Restoring…', 'apiRestoreTask', [snapshot]).then(function (restored) {
+        state.tasks.push(restored);
+        render();
+      });
+    });
+  });
+}
+
+function offerUndo(text, actionLabel, action) {
+  var toast = document.getElementById('toast');
+  document.getElementById('toastText').textContent = text;
+  document.getElementById('toastAction').textContent = actionLabel;
+  state.pendingUndo = action;
+  toast.classList.add('show');
+
+  clearTimeout(state.undoTimer);
+  state.undoTimer = setTimeout(hideToast, 6000);
+}
+
+function runToastAction() {
+  var action = state.pendingUndo;
+  hideToast();
+  if (action) action();
+}
+
+function hideToast() {
+  clearTimeout(state.undoTimer);
+  state.pendingUndo = null;
+  document.getElementById('toast').classList.remove('show');
+}
+
+// ===========================================================================
+// Report
+// ===========================================================================
+
+function schedulePreview() {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(refreshPreview, 250);
+}
+
+function refreshPreview() {
+  var opts = {
+    heading: document.getElementById('reportHeading').value,
+    includeDone: document.getElementById('reportIncludeDone').checked
+  };
+
+  callServer('apiPreviewReport', [opts]).then(function (data) {
+    document.getElementById('preview').textContent = data.text;
+    document.getElementById('previewMeta').textContent =
+      '— ' + data.taskCount + ' task' + (data.taskCount === 1 ? '' : 's') + ', ' +
+      data.characters + ' characters, ' + data.parts + ' message' + (data.parts === 1 ? '' : 's');
+  }).catch(function (err) {
+    document.getElementById('preview').textContent = 'Could not build the preview: ' + err.message;
+  });
+}
+
+function copyReport() {
+  var text = document.getElementById('preview').textContent;
+
+  function fallback() {
+    // The Apps Script iframe often blocks the clipboard API; select-and-copy works.
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(area);
+    showSave(ok ? 'Copied' : 'Could not copy — select the text and copy manually.', ok ? 'ok' : 'error');
+  }
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { showSave('Copied', 'ok'); }, fallback);
+  } else {
+    fallback();
+  }
+}
+
+function sendNow() {
+  var btn = document.getElementById('sendBtn');
+  btn.disabled = true;
+
+  var opts = {
+    heading: document.getElementById('reportHeading').value,
+    includeDone: document.getElementById('reportIncludeDone').checked,
+    markAsSent: document.getElementById('markAsSent').checked
+  };
+
+  saving('Sending…', 'apiSendNow', [opts]).then(function (result) {
+    btn.disabled = false;
+    showSave('Sent ' + result.messages + ' message' + (result.messages === 1 ? '' : 's'), 'ok');
+    refreshLog();
+  }).catch(function () {
+    btn.disabled = false;
+  });
+}
+
+// ===========================================================================
+// Settings
+// ===========================================================================
+
+function fillSettings() {
+  var c = state.config;
+  document.getElementById('cfgEnabled').checked = !!c.enabled;
+  document.getElementById('cfgWeekdays').checked = !!c.weekdaysOnly;
+  document.getElementById('cfgSendTime').value = c.sendTime || '18:00';
+  document.getElementById('cfgTimezone').value = c.timezone || '';
+  document.getElementById('cfgChatId').value = c.chatId || '';
+  document.getElementById('cfgWebhook').checked = !!c.webhookEnabled;
+  document.getElementById('cfgSubMode').value = c.subItemMode || 'all';
+
+  document.getElementById('reportHeading').value = c.heading || '';
+  document.getElementById('reportIncludeDone').checked = !!c.includeDone;
+
+  renderHealth();
+}
+
+function renderHealth() {
+  var h = state.health || {};
+  var items = [
+    { ok: h.hasToken, good: 'Bot token set', bad: 'No bot token — add TG_BOT_TOKEN in Script Properties' },
+    { ok: h.hasChatId, good: 'Chat ID set', bad: 'No chat ID — the send will fail' },
+    { ok: h.dailyTrigger, good: 'Daily trigger installed', bad: 'No daily trigger — run setupTriggers()' },
+    { ok: h.hourlyTrigger, good: 'Hourly retry installed', bad: 'No hourly retry — run setupTriggers()' }
+  ];
+
+  document.getElementById('health').innerHTML = items.map(function (i) {
+    return '<span class="chip ' + (i.ok ? '' : 'red') + '">' + (i.ok ? '✓ ' : '! ') + escapeHtml(i.ok ? i.good : i.bad) + '</span>';
+  }).join('');
+
+  document.getElementById('lastSentLine').textContent = state.config.lastSent
+    ? 'Last confirmed send: ' + state.config.lastSent
+    : 'No report has been sent yet.';
+}
+
+function saveSettings() {
+  var patch = {
+    enabled: document.getElementById('cfgEnabled').checked,
+    weekdaysOnly: document.getElementById('cfgWeekdays').checked,
+    sendTime: document.getElementById('cfgSendTime').value,
+    timezone: document.getElementById('cfgTimezone').value,
+    chatId: document.getElementById('cfgChatId').value,
+    webhookEnabled: document.getElementById('cfgWebhook').checked,
+    subItemMode: document.getElementById('cfgSubMode').value,
+    heading: document.getElementById('reportHeading').value,
+    includeDone: document.getElementById('reportIncludeDone').checked
+  };
+
+  saving('Saving settings…', 'apiSaveConfig', [patch]).then(function (result) {
+    state.config = result.config;
+    fillSettings();
+    showSave(result.rescheduled ? 'Saved — schedule rebuilt' : 'Saved', 'ok');
+  });
+}
+
+function refreshLog() {
+  callServer('apiGetLog', [10]).then(function (rows) {
+    state.log = rows;
+    renderLog();
+  }).catch(function () { /* the log is informational; a failure here is not worth a banner */ });
+}
+
+function renderLog() {
+  var host = document.getElementById('log');
+  if (!state.log.length) {
+    host.innerHTML = '<div class="hint">Nothing logged yet. The first entry appears after the first send.</div>';
+    return;
+  }
+
+  host.innerHTML = state.log.map(function (r) {
+    var cls = r.outcome === 'success' || r.outcome === 'manual' ? 'ok-text'
+      : (r.outcome.indexOf('fail') !== -1 || r.outcome.indexOf('error') !== -1 ? 'bad-text' : 'warn-text');
+    return '<div class="log-row"><span class="log-when">' + escapeHtml(r.timestamp) + '</span>' +
+      '<span class="log-what"><span class="' + cls + '">' + escapeHtml(r.outcome) + '</span> — ' + escapeHtml(r.detail) + '</span></div>';
+  }).join('');
+}
+
+function runImport() {
+  var text = document.getElementById('importText').value.trim();
+  var mode = document.getElementById('importMode').value;
+  var out = document.getElementById('importResult');
+
+  if (!text) { out.textContent = 'Paste your JSON backup into the box first.'; return; }
+  if (mode === 'replace' && !window.confirm('Replace mode clears every task in the sheet first. Continue?')) return;
+
+  saving('Importing…', 'apiImportJson', [text, mode]).then(function (result) {
+    out.innerHTML = 'Imported ' + result.imported + ' task(s), skipped ' + result.skipped +
+      ', with ' + result.historyRows + ' history row(s). Total now: ' + result.totalNow + '.' +
+      (result.problems.length ? '<br>' + result.problems.map(escapeHtml).join('<br>') : '');
+    document.getElementById('importText').value = '';
+    reloadAll();
+  }).catch(function (err) {
+    out.textContent = err.message;
+  });
+}
+
+function runExport() {
+  saving('Building export…', 'apiExportJson', []).then(function (json) {
+    document.getElementById('importText').value = json;
+    document.getElementById('importResult').textContent =
+      'Your full backup is in the box above — select it all and copy it somewhere safe.';
+  });
+}
+
+// ===========================================================================
+// Tabs, keyboard, boot
+// ===========================================================================
+
+function showTab(name) {
+  ['tasks', 'report', 'settings'].forEach(function (n) {
+    document.getElementById('panel-' + n).classList.toggle('on', n === name);
+    document.getElementById('tab-' + n).classList.toggle('on', n === name);
+  });
+  if (name === 'report') refreshPreview();
+  if (name === 'settings') refreshLog();
+}
+
+document.addEventListener('keydown', function (e) {
+  var inField = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+
+  if (e.key === 'Escape') {
+    if (document.getElementById('backdrop').classList.contains('on')) closeEditor();
+    else if (inField) document.activeElement.blur();
+    return;
+  }
+
+  if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
+
+  if (e.key === 'n') {
+    e.preventDefault();
+    showTab('tasks');
+    document.getElementById('quickTitle').focus();
+  } else if (e.key === '/') {
+    e.preventDefault();
+    showTab('tasks');
+    document.getElementById('search').focus();
+  }
+});
+
+document.getElementById('quickTitle').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') { e.preventDefault(); quickAdd(); }
+});
+document.getElementById('quickDate').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') { e.preventDefault(); quickAdd(); }
+});
+
+function applyBoot(data) {
+  state.tasks = data.tasks || [];
+  state.config = data.config || {};
+  state.health = data.health || {};
+  state.log = data.log || [];
+  state.today = data.today;
+
+  document.getElementById('todayLabel').textContent = data.todayLabel + ' · ' + data.timezone;
+  fillSettings();
+  renderLog();
+  render();
+}
+
+function reloadAll() {
+  callServer('apiBootstrap', []).then(applyBoot).catch(function (err) {
+    showSave(err.message, 'error');
+  });
+}
+
+// First paint uses the data doGet() embedded in the page — no round trip.
+if (BOOT && BOOT.ok) {
+  applyBoot(BOOT.data);
+} else {
+  document.getElementById('taskList').innerHTML =
+    '<div class="empty">Could not load your tasks.<br><br>' +
+    escapeHtml(BOOT && BOOT.error ? BOOT.error : 'Unknown error') +
+    '<br><br><button class="btn" onclick="reloadAll()">Try again</button></div>';
+}
+</script>

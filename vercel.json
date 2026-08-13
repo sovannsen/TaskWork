@@ -1,0 +1,33 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build:ui",
+  "outputDirectory": "public",
+  "crons": [
+    {
+      "comment": "18:00 Asia/Phnom_Penh. Vercel cron schedules are UTC, and Phnom Penh is UTC+7 all year, so 18:00 local is 11:00 UTC. Change the send time in Settings and it will tell you the line to put here, then redeploy.",
+      "path": "/api/cron",
+      "schedule": "0 11 * * *"
+    }
+  ],
+  "functions": {
+    "api/**/*.js": {
+      "maxDuration": 60
+    }
+  },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Frame-Options", "value": "DENY" }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store" }
+      ]
+    }
+  ]
+}

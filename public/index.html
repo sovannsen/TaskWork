@@ -1,0 +1,1306 @@
+<title>Daily Work Tracker</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%232563eb%22%2F%3E%3Cpath%20d%3D%22M9%2016.5l4.5%204.5L23%2011.5%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%223.2%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<!--
+  Index.html — the whole web UI in one file, served by doGet().
+
+  Kept as a single file on purpose: it is one thing to paste into the Apps
+  Script editor rather than three. All CSS and JavaScript are inline.
+
+  The page talks to the server with google.script.run. Every call goes through
+  callServer(), which shows the saving indicator and surfaces failures, so the
+  UI never claims something saved when it did not.
+-->
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --card: #ffffff;
+    --text: #1b1f24;
+    --muted: #6b7280;
+    --line: #e3e6ea;
+    --accent: #2563eb;
+    --accent-soft: #eff4ff;
+    --danger: #dc2626;
+    --warn: #d97706;
+    --ok: #16a34a;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .1);
+    --radius: 12px;
+  }
+
+  /* Dark palette. Declared twice on purpose: once for "follow the device"
+     (the common case), once for a host that stamps an explicit theme on the
+     root element. Only the tokens change — no component styles live in here,
+     so neither theme can end up with the other theme's text colour. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #15171c;
+      --card: #1e2127;
+      --text: #e6e8eb;
+      --muted: #9aa1ab;
+      --line: #2c3038;
+      --accent: #5b8cff;
+      --accent-soft: #1e2a44;
+      --danger: #f16a6a;
+      --warn: #e0a044;
+      --ok: #4ec27a;
+      --shadow: none;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #15171c;
+    --card: #1e2127;
+    --text: #e6e8eb;
+    --muted: #9aa1ab;
+    --line: #2c3038;
+    --accent: #5b8cff;
+    --accent-soft: #1e2a44;
+    --danger: #f16a6a;
+    --warn: #e0a044;
+    --ok: #4ec27a;
+    --shadow: none;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    padding-bottom: 60px;
+  }
+
+  .wrap { max-width: 720px; margin: 0 auto; padding: 12px; }
+
+  /* ---------- header + tabs ---------- */
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 6px 2px 12px; }
+  h1 { font-size: 19px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+  .today { color: var(--muted); font-size: 13px; white-space: nowrap; }
+
+  .tabs { display: flex; gap: 4px; background: var(--card); padding: 4px; border-radius: 10px; margin-bottom: 12px; box-shadow: var(--shadow); }
+  .tabs button {
+    flex: 1; border: 0; background: transparent; color: var(--muted);
+    padding: 9px 6px; border-radius: 7px; font-size: 14px; font-weight: 550; cursor: pointer; font-family: inherit;
+  }
+  .tabs button.on { background: var(--accent-soft); color: var(--accent); }
+
+  .panel { display: none; }
+  .panel.on { display: block; }
+
+  /* ---------- inputs ---------- */
+  input[type=text], input[type=date], input[type=time], input[type=number], textarea, select {
+    font: inherit; color: var(--text); background: var(--card);
+    border: 1px solid var(--line); border-radius: 9px; padding: 10px 11px; width: 100%;
+  }
+  input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+  textarea { resize: vertical; min-height: 74px; }
+  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 5px; font-weight: 550; }
+
+  button.btn {
+    font: inherit; font-weight: 550; cursor: pointer; border-radius: 9px;
+    padding: 10px 14px; border: 1px solid var(--line); background: var(--card); color: var(--text);
+  }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn.danger { color: var(--danger); border-color: var(--line); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.btn.small { padding: 6px 10px; font-size: 13px; }
+
+  .row { display: flex; gap: 8px; }
+  .row > * { min-width: 0; }
+  .grow { flex: 1; }
+  .stack > * + * { margin-top: 12px; }
+
+  /* ---------- quick add ---------- */
+  .quickadd { display: flex; gap: 8px; margin-bottom: 10px; }
+  .quickadd input[type=text] { flex: 1; }
+  .quickadd input[type=date] { width: 148px; flex: none; }
+  @media (max-width: 560px) {
+    .quickadd { flex-wrap: wrap; }
+    .quickadd input[type=text] { flex: 1 1 100%; }
+    .quickadd input[type=date] { flex: 1; width: auto; }
+  }
+
+  /* ---------- counters ---------- */
+  .counters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .counter {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 6px; text-align: center; cursor: pointer; box-shadow: var(--shadow);
+  }
+  .counter.on { border-color: var(--accent); background: var(--accent-soft); }
+  .counter .n { font-size: 20px; font-weight: 680; line-height: 1.1; }
+  .counter .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .counter.overdue .n { color: var(--danger); }
+  .counter.soon .n { color: var(--warn); }
+
+  /* ---------- task cards ---------- */
+  .group-title {
+    font-size: 12px; font-weight: 680; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 18px 2px 8px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-left: 4px solid transparent;
+    border-radius: var(--radius); padding: 12px 13px; margin-bottom: 8px; cursor: pointer; box-shadow: var(--shadow);
+  }
+  .card.due-soon { border-left-color: var(--warn); }
+  .card.due-now { border-left-color: var(--danger); }
+  .card.is-done { opacity: .62; }
+  .card.is-done .title { text-decoration: line-through; }
+
+  .card-head { display: flex; align-items: flex-start; gap: 9px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-top: 7px; }
+  .dot.progress { background: var(--accent); }
+  .dot.hold { background: var(--warn); }
+  .dot.pending { background: var(--muted); }
+  .dot.done { background: var(--ok); }
+  .title { font-weight: 600; flex: 1; word-break: break-word; }
+
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; padding-left: 18px; }
+  .chip {
+    font-size: 11.5px; padding: 2px 8px; border-radius: 20px;
+    background: var(--bg); color: var(--muted); border: 1px solid var(--line); white-space: nowrap;
+  }
+  .chip.red { color: var(--danger); border-color: var(--danger); }
+  .chip.amber { color: var(--warn); border-color: var(--warn); }
+  .note { font-size: 13.5px; color: var(--muted); margin-top: 8px; padding-left: 18px; white-space: pre-wrap; word-break: break-word; }
+
+  .empty { text-align: center; color: var(--muted); padding: 42px 16px; font-size: 14px; }
+
+  /* ---------- editor sheet ---------- */
+  .backdrop {
+    position: fixed; inset: 0; background: rgba(12, 16, 22, .45);
+    display: none; align-items: flex-end; justify-content: center; z-index: 40;
+  }
+  .backdrop.on { display: flex; }
+  .sheet {
+    background: var(--bg); width: 100%; max-width: 720px; max-height: 92vh; overflow-y: auto;
+    border-radius: 16px 16px 0 0; padding: 16px 14px calc(16px + env(safe-area-inset-bottom));
+  }
+  @media (min-width: 640px) {
+    .backdrop { align-items: center; }
+    .sheet { border-radius: 16px; max-height: 88vh; }
+  }
+  .sheet h2 { font-size: 16px; margin: 0 0 14px; }
+  .sheet-actions { display: flex; gap: 8px; margin-top: 16px; }
+
+  .shortcuts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .sub-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .sub-row input[type=text] { flex: 1; }
+  .icon-btn { border: 1px solid var(--line); background: var(--card); color: var(--muted); border-radius: 8px; width: 36px; height: 38px; flex: none; cursor: pointer; font-size: 16px; font-family: inherit; }
+  .checkwrap { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .checkwrap input { width: 17px; height: 17px; flex: none; accent-color: var(--accent); }
+
+  .history { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .history-item { font-size: 13px; padding: 7px 0; border-bottom: 1px dashed var(--line); }
+  .history-item .when { color: var(--muted); font-size: 11.5px; }
+  .history-item .from { color: var(--muted); text-decoration: line-through; }
+
+  /* ---------- report + settings ---------- */
+  pre.preview {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 13px; white-space: pre-wrap; word-break: break-word;
+    font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin: 0; max-height: 46vh; overflow-y: auto;
+  }
+  .section { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; box-shadow: var(--shadow); }
+  .section h3 { font-size: 14px; margin: 0 0 12px; }
+  .hint { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+
+  .log { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .log-row { display: flex; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .log-row:last-child { border-bottom: 0; }
+  .log-when { color: var(--muted); white-space: nowrap; }
+  .log-what { flex: 1; word-break: break-word; }
+  .ok-text { color: var(--ok); }
+  .bad-text { color: var(--danger); }
+  .warn-text { color: var(--warn); }
+
+  .health { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  /* ---------- indicators ---------- */
+  #saveState {
+    position: fixed; top: 10px; right: 10px; z-index: 60;
+    background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+    padding: 6px 13px; font-size: 12.5px; box-shadow: var(--shadow);
+    opacity: 0; transform: translateY(-6px); transition: opacity .18s, transform .18s; pointer-events: none;
+  }
+  #saveState.show { opacity: 1; transform: none; }
+  #saveState.error { border-color: var(--danger); color: var(--danger); pointer-events: auto; max-width: 90vw; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 20px); z-index: 60;
+    background: #22262d; color: #fff; border-radius: 10px; padding: 11px 15px; font-size: 13.5px;
+    display: flex; align-items: center; gap: 14px; opacity: 0; transition: opacity .18s, transform .18s;
+    pointer-events: none; max-width: calc(100vw - 24px);
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  #toast button { background: transparent; border: 0; color: #7fb0ff; font: inherit; font-weight: 650; cursor: pointer; padding: 0; }
+
+  .kbd-hint { text-align: center; color: var(--muted); font-size: 11.5px; margin-top: 18px; }
+  @media (max-width: 640px) { .kbd-hint { display: none; } }
+
+  .login {
+    position: fixed; inset: 0; z-index: 80; background: var(--bg);
+    display: none; align-items: center; justify-content: center; padding: 20px;
+  }
+  .login.on { display: flex; }
+  .login-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 24px; width: 100%; max-width: 360px; box-shadow: var(--shadow);
+  }
+  .login-card h2 { margin: 0 0 6px; font-size: 18px; }
+  .login-card p { margin: 0 0 18px; color: var(--muted); font-size: 13.5px; }
+  .login-card .row { margin-top: 14px; }
+  .login-error { color: var(--danger); font-size: 13px; margin-top: 10px; min-height: 18px; }
+</style>
+
+<div id="saveState"></div>
+
+<div class="login on" id="login">
+  <div class="login-card">
+    <h2>Daily Work Tracker</h2>
+    <p>Enter your password to open your tasks.</p>
+    <input type="password" id="loginInput" placeholder="Password" autocomplete="current-password" inputmode="text">
+    <div class="row">
+      <button class="btn primary grow" id="loginButton" onclick="submitLogin()" style="width:100%">Open tracker</button>
+    </div>
+    <div class="login-error" id="loginError"></div>
+  </div>
+</div>
+
+
+
+<div class="wrap">
+  <header>
+    <h1>Daily Work Tracker</h1>
+    <div class="today" id="todayLabel"></div>
+  </header>
+
+  <div class="tabs">
+    <button id="tab-tasks" class="on" onclick="showTab('tasks')">Tasks</button>
+    <button id="tab-report" onclick="showTab('report')">Report</button>
+    <button id="tab-settings" onclick="showTab('settings')">Settings</button>
+  </div>
+
+  <!-- ============================ TASKS ============================ -->
+  <section id="panel-tasks" class="panel on">
+    <div class="quickadd">
+      <input type="text" id="quickTitle" placeholder="Add a task, then press Enter" autocomplete="off">
+      <input type="date" id="quickDate" title="Optional deadline">
+      <button class="btn primary" onclick="quickAdd()">Add</button>
+    </div>
+
+    <div class="row" style="margin-bottom:12px">
+      <input type="text" id="search" class="grow" placeholder="Search tasks" autocomplete="off" oninput="onSearch(this.value)">
+      <button class="btn small" id="groupBtn" onclick="toggleGrouping()">By status</button>
+    </div>
+
+    <div class="counters" id="counters"></div>
+    <div id="taskList"></div>
+  </section>
+
+  <!-- ============================ REPORT ============================ -->
+  <section id="panel-report" class="panel">
+    <div class="section">
+      <div class="stack">
+        <div>
+          <label for="reportHeading">Heading</label>
+          <input type="text" id="reportHeading" oninput="schedulePreview()">
+        </div>
+        <label class="checkwrap">
+          <input type="checkbox" id="reportIncludeDone" onchange="schedulePreview()">
+          Include completed tasks
+        </label>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>Preview <span id="previewMeta" class="hint" style="font-weight:400"></span></h3>
+      <pre class="preview" id="preview">Loading…</pre>
+      <div class="row" style="margin-top:12px">
+        <button class="btn grow" onclick="copyReport()">Copy</button>
+        <button class="btn primary grow" id="sendBtn" onclick="sendNow()">Send now</button>
+      </div>
+      <label class="checkwrap" style="margin-top:10px">
+        <input type="checkbox" id="markAsSent">
+        Count this as today's scheduled send
+      </label>
+      <div class="hint">
+        Leave that unticked to test freely — the 18:00 report will still go out as normal.
+        Tick it only when you want this send to replace today's.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ SETTINGS ============================ -->
+  <section id="panel-settings" class="panel">
+    <div class="section">
+      <h3>Schedule</h3>
+      <div class="stack">
+        <label class="checkwrap"><input type="checkbox" id="cfgEnabled"> Send the report automatically</label>
+        <label class="checkwrap"><input type="checkbox" id="cfgWeekdays"> Weekdays only (skip Saturday and Sunday)</label>
+        <div class="row">
+          <div class="grow">
+            <label for="cfgSendTime">Send time</label>
+            <input type="time" id="cfgSendTime">
+          </div>
+          <div class="grow">
+            <label for="cfgTimezone">Timezone</label>
+            <input type="text" id="cfgTimezone" autocomplete="off">
+          </div>
+        </div>
+        <div class="hint">Vercel reads the schedule from vercel.json, in UTC, and may start it any time within that hour. Changing the time here does not move it — save, then copy the line shown under Health into vercel.json and redeploy.</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>Telegram</h3>
+      <div class="stack">
+        <div>
+          <label for="cfgChatId">Chat ID</label>
+          <input type="text" id="cfgChatId" inputmode="numeric" placeholder="e.g. 123456789">
+          <div class="hint">The bot token lives in Vercel's environment variables and is never shown here.</div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn small grow" onclick="findChatId()">Find my chat ID</button>
+            <button class="btn small grow" onclick="setupBotCommands()">Set up bot commands</button>
+          </div>
+          <div class="hint" id="telegramTools"></div>
+        </div>
+        <label class="checkwrap"><input type="checkbox" id="cfgWebhook"> Accept commands sent to the bot (/report, /done, …)</label>
+        <div>
+          <label for="cfgSubMode">Sub-items in the report</label>
+          <select id="cfgSubMode">
+            <option value="all">List every sub-item</option>
+            <option value="open">Hide finished sub-items</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>Health</h3>
+      <div class="health" id="health"></div>
+      <div class="hint" id="lastSentLine"></div>
+    </div>
+
+    <div class="row" style="margin-bottom:14px">
+      <button class="btn primary grow" onclick="saveSettings()">Save settings</button>
+      <button class="btn" onclick="reloadAll()">Refresh</button>
+    </div>
+
+    <div class="section">
+      <h3>Send log <span class="hint" style="font-weight:400">— did yesterday actually go out?</span></h3>
+      <div class="log" id="log"></div>
+    </div>
+
+    <div class="section">
+      <h3>Import / export</h3>
+      <div class="stack">
+        <div>
+          <label for="importText">Paste your JSON backup</label>
+          <textarea id="importText" placeholder='[{"id":"…","title":"…","deadline":"2026-08-14","status":"hold","note":"…","subs":[],"updates":[]}]'></textarea>
+        </div>
+        <div class="row">
+          <select id="importMode" class="grow">
+            <option value="merge">Merge — keep what is already here</option>
+            <option value="replace">Replace — clear tasks first</option>
+          </select>
+          <button class="btn" onclick="runImport()">Import</button>
+        </div>
+        <div id="importResult" class="hint"></div>
+        <button class="btn" onclick="runExport()">Export everything as JSON</button>
+      </div>
+    </div>
+
+    <div class="kbd-hint">n — add a task &nbsp;·&nbsp; / — search &nbsp;·&nbsp; Esc — close</div>
+  </section>
+</div>
+
+<!-- ============================ EDITOR ============================ -->
+<div class="backdrop" id="backdrop" onclick="if (event.target === this) closeEditor()">
+  <div class="sheet" id="sheet">
+    <h2 id="editorTitle">Edit task</h2>
+    <div class="stack">
+      <div>
+        <label for="edTitle">Title</label>
+        <input type="text" id="edTitle">
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <label for="edStatus">Status</label>
+          <select id="edStatus">
+            <option value="progress">In Progress</option>
+            <option value="hold">On Hold</option>
+            <option value="pending">Pending</option>
+            <option value="done">Done</option>
+          </select>
+        </div>
+        <div class="grow">
+          <label for="edDeadline">Deadline</label>
+          <input type="date" id="edDeadline">
+        </div>
+      </div>
+
+      <div class="shortcuts">
+        <button class="btn small" onclick="setDeadline(0)">Today</button>
+        <button class="btn small" onclick="setDeadline(1)">Tomorrow</button>
+        <button class="btn small" onclick="setDeadline(7)">+1 week</button>
+        <button class="btn small" onclick="setDeadline(null)">Clear</button>
+      </div>
+
+      <div>
+        <label for="edNote">Status note — this is the "Status:" line in the report</label>
+        <textarea id="edNote"></textarea>
+      </div>
+
+      <div>
+        <label>Sub-items</label>
+        <div id="edSubs"></div>
+        <button class="btn small" onclick="addSubRow()">+ Add sub-item</button>
+      </div>
+
+      <div>
+        <button class="btn small" id="historyBtn" onclick="loadHistory()">Show history</button>
+        <div id="historyBox"></div>
+      </div>
+    </div>
+
+    <div class="sheet-actions">
+      <button class="btn danger" onclick="deleteCurrent()">Delete</button>
+      <button class="btn grow" onclick="closeEditor()">Cancel</button>
+      <button class="btn primary grow" onclick="saveEditor()">Save</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"><span id="toastText"></span><button id="toastAction" onclick="runToastAction()"></button></div>
+
+<script>
+// ===========================================================================
+// State
+// ===========================================================================
+var BOOT = null;
+var APP_KEY = null;
+
+var state = {
+  tasks: [],
+  config: {},
+  health: {},
+  log: [],
+  today: '',
+  groupBy: 'status',
+  filter: 'all',
+  search: '',
+  editingId: null,
+  editingSubs: [],
+  pendingUndo: null,
+  undoTimer: null,
+  previewTimer: null
+};
+
+var STATUS_LABEL = { progress: 'In Progress', hold: 'On Hold', pending: 'Pending', done: 'Done' };
+var STATUS_ORDER = ['progress', 'hold', 'pending', 'done'];
+
+// ===========================================================================
+// Server plumbing
+// ===========================================================================
+
+/**
+ * Calls the server. Every action goes to one endpoint as { action, args },
+ * and every reply is { ok, data } or { ok:false, error } — the same contract
+ * the Apps Script build used, so nothing else on this page had to change.
+ */
+function callServer(fn, args) {
+  return fetch('/api/app', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-app-key': APP_KEY || '' },
+    body: JSON.stringify({ action: fn, args: args || [] })
+  }).then(function (response) {
+    return response.text().then(function (text) {
+      var payload = null;
+      try { payload = JSON.parse(text); } catch (e) { payload = null; }
+
+      if (response.status === 401) {
+        forgetKey();
+        throw new Error('Wrong password.');
+      }
+      if (!payload) {
+        throw new Error('The server sent something unreadable (HTTP ' + response.status + ').');
+      }
+      if (payload.ok === false) {
+        throw new Error(payload.error || 'The server rejected that.');
+      }
+      return payload.data;
+    });
+  }, function () {
+    throw new Error('Could not reach the server. Check your connection.');
+  });
+}
+
+/**
+ * Runs a server call with the saving indicator shown throughout. Any failure is
+ * surfaced to the user and re-thrown, so callers can roll back optimistic edits.
+ */
+function saving(label, fn, args) {
+  showSave(label || 'Saving…', '');
+  return callServer(fn, args).then(function (data) {
+    showSave('Saved', 'ok');
+    return data;
+  }).catch(function (err) {
+    showSave(err.message, 'error');
+    throw err;
+  });
+}
+
+var saveTimer = null;
+function showSave(text, kind) {
+  var el = document.getElementById('saveState');
+  el.textContent = text;
+  el.className = 'show' + (kind === 'error' ? ' error' : '');
+  clearTimeout(saveTimer);
+  // Errors stay put until the next action; successes fade.
+  if (kind !== 'error') {
+    saveTimer = setTimeout(function () { el.className = ''; }, kind === 'ok' ? 1400 : 12000);
+  }
+}
+
+// ===========================================================================
+// Date helpers — mirror the server, using the server's idea of "today" so the
+// phone's own clock and timezone can never shift a deadline.
+// ===========================================================================
+
+function isoToDay(iso) {
+  var p = String(iso).split('-');
+  return Math.floor(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000);
+}
+function daysUntil(iso) {
+  if (!iso) return null;
+  return isoToDay(iso) - isoToDay(state.today);
+}
+function addDays(iso, n) {
+  var d = new Date(isoToDay(iso) * 86400000 + n * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+function shortDate(iso) {
+  if (!iso) return '';
+  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var p = iso.split('-');
+  return (+p[2]) + ' ' + months[+p[1] - 1] + ' ' + (+p[0]);
+}
+function daysLabel(iso) {
+  var d = daysUntil(iso);
+  if (d === null) return '';
+  if (d === 0) return 'today';
+  if (d === 1) return 'tomorrow';
+  if (d < 0) return Math.abs(d) + (Math.abs(d) === 1 ? ' day late' : ' days late');
+  return 'in ' + d + ' days';
+}
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// ===========================================================================
+// Rendering
+// ===========================================================================
+
+function visibleTasks() {
+  var q = state.search.trim().toLowerCase();
+
+  return state.tasks.filter(function (t) {
+    if (t.archived) return false;
+
+    if (q) {
+      var hay = (t.title + ' ' + (t.note || '') + ' ' +
+        (t.subs || []).map(function (s) { return s.text; }).join(' ')).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+
+    var d = daysUntil(t.deadline);
+    switch (state.filter) {
+      case 'overdue': return t.status !== 'done' && d !== null && d < 0;
+      case 'soon':    return t.status !== 'done' && d !== null && d >= 0 && d <= 3;
+      case 'open':    return t.status !== 'done';
+      case 'done':    return t.status === 'done';
+      default:        return true;
+    }
+  });
+}
+
+function render() {
+  renderCounters();
+  renderTasks();
+  document.getElementById('groupBtn').textContent = state.groupBy === 'status' ? 'By status' : 'By deadline';
+}
+
+function renderCounters() {
+  var open = 0, done = 0, overdue = 0, soon = 0;
+
+  state.tasks.forEach(function (t) {
+    if (t.archived) return;
+    if (t.status === 'done') { done++; return; }
+    open++;
+    var d = daysUntil(t.deadline);
+    if (d === null) return;
+    if (d < 0) overdue++;
+    else if (d <= 3) soon++;
+  });
+
+  var defs = [
+    { key: 'overdue', n: overdue, label: 'Overdue', cls: 'overdue' },
+    { key: 'soon', n: soon, label: 'Due ≤ 3 days', cls: 'soon' },
+    { key: 'open', n: open, label: 'Open', cls: '' },
+    { key: 'done', n: done, label: 'Done', cls: '' }
+  ];
+
+  document.getElementById('counters').innerHTML = defs.map(function (d) {
+    return '<div class="counter ' + d.cls + (state.filter === d.key ? ' on' : '') +
+      '" onclick="setFilter(\'' + d.key + '\')"><div class="n">' + d.n +
+      '</div><div class="k">' + d.label + '</div></div>';
+  }).join('');
+}
+
+function groupTasks(tasks) {
+  var groups = [];
+
+  if (state.groupBy === 'status') {
+    STATUS_ORDER.forEach(function (s) {
+      var inGroup = tasks.filter(function (t) { return t.status === s; });
+      inGroup.sort(byDeadlineThenTitle);
+      if (inGroup.length) groups.push({ title: STATUS_LABEL[s], tasks: inGroup });
+    });
+    return groups;
+  }
+
+  var buckets = [
+    { title: 'Overdue', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d !== null && d < 0; } },
+    { title: 'Due today', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d === 0; } },
+    { title: 'This week', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d !== null && d >= 1 && d <= 7; } },
+    { title: 'Later', test: function (t) { var d = daysUntil(t.deadline); return t.status !== 'done' && d !== null && d > 7; } },
+    { title: 'No deadline', test: function (t) { return t.status !== 'done' && !t.deadline; } },
+    { title: 'Done', test: function (t) { return t.status === 'done'; } }
+  ];
+
+  buckets.forEach(function (b) {
+    var inGroup = tasks.filter(b.test);
+    inGroup.sort(byDeadlineThenTitle);
+    if (inGroup.length) groups.push({ title: b.title, tasks: inGroup });
+  });
+  return groups;
+}
+
+function byDeadlineThenTitle(a, b) {
+  var da = a.deadline || '9999-99-99';
+  var db = b.deadline || '9999-99-99';
+  if (da !== db) return da < db ? -1 : 1;
+  return a.title.localeCompare(b.title);
+}
+
+function renderTasks() {
+  var tasks = visibleTasks();
+  var host = document.getElementById('taskList');
+
+  if (!tasks.length) {
+    host.innerHTML = '<div class="empty">' +
+      (state.search || state.filter !== 'all'
+        ? 'Nothing matches. Tap the highlighted counter again to clear the filter.'
+        : 'No tasks yet. Type one in the box above and press Enter.') +
+      '</div>';
+    return;
+  }
+
+  host.innerHTML = groupTasks(tasks).map(function (g) {
+    return '<div class="group-title">' + escapeHtml(g.title) + ' · ' + g.tasks.length + '</div>' +
+      g.tasks.map(taskCard).join('');
+  }).join('');
+}
+
+function taskCard(t) {
+  var d = daysUntil(t.deadline);
+  var edge = '';
+  if (t.status !== 'done' && d !== null) {
+    if (d <= 0) edge = ' due-now';       // overdue or due today — red
+    else if (d <= 3) edge = ' due-soon'; // within three days — amber
+  }
+
+  var chips = [];
+  if (t.deadline) {
+    var chipClass = t.status === 'done' ? '' : (d <= 0 ? ' red' : (d <= 3 ? ' amber' : ''));
+    chips.push('<span class="chip' + chipClass + '">' + shortDate(t.deadline) + ' · ' + daysLabel(t.deadline) + '</span>');
+  }
+  if (t.subs && t.subs.length) {
+    var doneCount = t.subs.filter(function (s) { return s.done; }).length;
+    chips.push('<span class="chip">' + doneCount + '/' + t.subs.length + ' sub-items</span>');
+  }
+  chips.push('<span class="chip">' + STATUS_LABEL[t.status] + '</span>');
+
+  return '<div class="card' + edge + (t.status === 'done' ? ' is-done' : '') + '" onclick="openEditor(\'' + t.id + '\')">' +
+    '<div class="card-head"><span class="dot ' + t.status + '"></span><span class="title">' + escapeHtml(t.title) + '</span></div>' +
+    '<div class="meta">' + chips.join('') + '</div>' +
+    (t.note ? '<div class="note">' + escapeHtml(t.note) + '</div>' : '') +
+    '</div>';
+}
+
+// ===========================================================================
+// Task actions
+// ===========================================================================
+
+function setFilter(key) {
+  state.filter = state.filter === key ? 'all' : key;
+  render();
+}
+
+function onSearch(value) {
+  state.search = value;
+  renderTasks();
+}
+
+function toggleGrouping() {
+  state.groupBy = state.groupBy === 'status' ? 'deadline' : 'status';
+  render();
+}
+
+function quickAdd() {
+  var titleEl = document.getElementById('quickTitle');
+  var dateEl = document.getElementById('quickDate');
+  var title = titleEl.value.trim();
+  if (!title) { titleEl.focus(); return; }
+
+  var payload = { title: title, deadline: dateEl.value || '', status: 'pending' };
+
+  titleEl.value = '';
+  dateEl.value = '';
+  titleEl.focus();
+
+  saving('Adding…', 'apiCreateTask', [payload]).then(function (task) {
+    state.tasks.push(task);
+    render();
+  }).catch(function () {
+    // Put the text back so nothing typed is lost when the save fails.
+    titleEl.value = title;
+  });
+}
+
+function findTask(id) {
+  for (var i = 0; i < state.tasks.length; i++) if (state.tasks[i].id === id) return state.tasks[i];
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Editor
+// ---------------------------------------------------------------------------
+
+function openEditor(id) {
+  var t = findTask(id);
+  if (!t) return;
+
+  state.editingId = id;
+  state.editingSubs = (t.subs || []).map(function (s) { return { id: s.id, text: s.text, done: !!s.done }; });
+
+  document.getElementById('editorTitle').textContent = 'Edit task';
+  document.getElementById('edTitle').value = t.title;
+  document.getElementById('edStatus').value = t.status;
+  document.getElementById('edDeadline').value = t.deadline || '';
+  document.getElementById('edNote').value = t.note || '';
+  document.getElementById('historyBox').innerHTML = '';
+  document.getElementById('historyBtn').textContent = 'Show history';
+
+  renderSubRows();
+  document.getElementById('backdrop').classList.add('on');
+  document.getElementById('sheet').scrollTop = 0;
+}
+
+function closeEditor() {
+  document.getElementById('backdrop').classList.remove('on');
+  state.editingId = null;
+}
+
+function renderSubRows() {
+  document.getElementById('edSubs').innerHTML = state.editingSubs.map(function (s, i) {
+    return '<div class="sub-row">' +
+      '<input type="checkbox" ' + (s.done ? 'checked' : '') + ' onchange="state.editingSubs[' + i + '].done = this.checked" style="width:17px;height:17px;flex:none;accent-color:var(--accent)">' +
+      '<input type="text" value="' + escapeHtml(s.text) + '" oninput="state.editingSubs[' + i + '].text = this.value" placeholder="Sub-item">' +
+      '<button class="icon-btn" onclick="removeSubRow(' + i + ')" title="Remove">×</button>' +
+      '</div>';
+  }).join('');
+}
+
+function addSubRow() {
+  state.editingSubs.push({ text: '', done: false });
+  renderSubRows();
+  var inputs = document.getElementById('edSubs').querySelectorAll('input[type=text]');
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function removeSubRow(i) {
+  state.editingSubs.splice(i, 1);
+  renderSubRows();
+}
+
+function setDeadline(offset) {
+  var el = document.getElementById('edDeadline');
+  el.value = offset === null ? '' : addDays(state.today, offset);
+}
+
+function saveEditor() {
+  var id = state.editingId;
+  if (!id) return;
+
+  var title = document.getElementById('edTitle').value.trim();
+  if (!title) {
+    showSave('A task needs a title.', 'error');
+    document.getElementById('edTitle').focus();
+    return;
+  }
+
+  var payload = {
+    id: id,
+    title: title,
+    status: document.getElementById('edStatus').value,
+    deadline: document.getElementById('edDeadline').value || '',
+    note: document.getElementById('edNote').value,
+    // id defaults to '' rather than undefined: an undefined property does not
+    // survive the trip to the server, and the server generates an id when blank.
+    subs: state.editingSubs
+      .filter(function (s) { return s.text.trim(); })
+      .map(function (s) { return { id: s.id || '', text: s.text.trim(), done: !!s.done }; })
+  };
+
+  saving('Saving…', 'apiUpdateTask', [payload]).then(function (task) {
+    var index = state.tasks.findIndex(function (t) { return t.id === task.id; });
+    if (index !== -1) state.tasks[index] = task;
+    closeEditor();
+    render();
+  });
+  // A failure leaves the editor open with the text intact, and the error shown.
+}
+
+function loadHistory() {
+  var id = state.editingId;
+  if (!id) return;
+
+  var box = document.getElementById('historyBox');
+  document.getElementById('historyBtn').textContent = 'Loading…';
+
+  callServer('apiGetHistory', [id]).then(function (rows) {
+    document.getElementById('historyBtn').textContent = 'Refresh history';
+    if (!rows.length) {
+      box.innerHTML = '<div class="history"><div class="hint">No status changes recorded yet.</div></div>';
+      return;
+    }
+    box.innerHTML = '<div class="history">' + rows.map(function (r) {
+      return '<div class="history-item">' +
+        '<div class="when">' + escapeHtml(r.date) + '</div>' +
+        '<div>' + escapeHtml(r.newNote || '(note cleared)') + '</div>' +
+        (r.oldNote ? '<div class="from">was: ' + escapeHtml(r.oldNote) + '</div>' : '') +
+        '</div>';
+    }).join('') + '</div>';
+  }).catch(function (err) {
+    document.getElementById('historyBtn').textContent = 'Show history';
+    box.innerHTML = '<div class="history"><div class="hint bad-text">' + escapeHtml(err.message) + '</div></div>';
+  });
+}
+
+/**
+ * Delete, with a six-second Undo instead of a confirm dialog.
+ * The delete happens on the server immediately — if it were merely delayed, a
+ * closed tab would leave the task alive and the UI lying about it. Undo puts
+ * the task back with its original id, so its history still matches.
+ */
+function deleteCurrent() {
+  var id = state.editingId;
+  if (!id) return;
+  var task = findTask(id);
+  if (!task) return;
+
+  closeEditor();
+
+  saving('Deleting…', 'apiDeleteTask', [id]).then(function (snapshot) {
+    state.tasks = state.tasks.filter(function (t) { return t.id !== id; });
+    render();
+    offerUndo('Deleted "' + task.title + '"', 'Undo', function () {
+      saving('Restoring…', 'apiRestoreTask', [snapshot]).then(function (restored) {
+        state.tasks.push(restored);
+        render();
+      });
+    });
+  });
+}
+
+function offerUndo(text, actionLabel, action) {
+  var toast = document.getElementById('toast');
+  document.getElementById('toastText').textContent = text;
+  document.getElementById('toastAction').textContent = actionLabel;
+  state.pendingUndo = action;
+  toast.classList.add('show');
+
+  clearTimeout(state.undoTimer);
+  state.undoTimer = setTimeout(hideToast, 6000);
+}
+
+function runToastAction() {
+  var action = state.pendingUndo;
+  hideToast();
+  if (action) action();
+}
+
+function hideToast() {
+  clearTimeout(state.undoTimer);
+  state.pendingUndo = null;
+  document.getElementById('toast').classList.remove('show');
+}
+
+// ===========================================================================
+// Report
+// ===========================================================================
+
+function schedulePreview() {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(refreshPreview, 250);
+}
+
+function refreshPreview() {
+  var opts = {
+    heading: document.getElementById('reportHeading').value,
+    includeDone: document.getElementById('reportIncludeDone').checked
+  };
+
+  callServer('apiPreviewReport', [opts]).then(function (data) {
+    document.getElementById('preview').textContent = data.text;
+    document.getElementById('previewMeta').textContent =
+      '— ' + data.taskCount + ' task' + (data.taskCount === 1 ? '' : 's') + ', ' +
+      data.characters + ' characters, ' + data.parts + ' message' + (data.parts === 1 ? '' : 's');
+  }).catch(function (err) {
+    document.getElementById('preview').textContent = 'Could not build the preview: ' + err.message;
+  });
+}
+
+function copyReport() {
+  var text = document.getElementById('preview').textContent;
+
+  function fallback() {
+    // The Apps Script iframe often blocks the clipboard API; select-and-copy works.
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(area);
+    showSave(ok ? 'Copied' : 'Could not copy — select the text and copy manually.', ok ? 'ok' : 'error');
+  }
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { showSave('Copied', 'ok'); }, fallback);
+  } else {
+    fallback();
+  }
+}
+
+function sendNow() {
+  var btn = document.getElementById('sendBtn');
+  btn.disabled = true;
+
+  var opts = {
+    heading: document.getElementById('reportHeading').value,
+    includeDone: document.getElementById('reportIncludeDone').checked,
+    markAsSent: document.getElementById('markAsSent').checked
+  };
+
+  saving('Sending…', 'apiSendNow', [opts]).then(function (result) {
+    btn.disabled = false;
+    showSave('Sent ' + result.messages + ' message' + (result.messages === 1 ? '' : 's'), 'ok');
+    refreshLog();
+  }).catch(function () {
+    btn.disabled = false;
+  });
+}
+
+// ===========================================================================
+// Settings
+// ===========================================================================
+
+function fillSettings() {
+  var c = state.config;
+  document.getElementById('cfgEnabled').checked = !!c.enabled;
+  document.getElementById('cfgWeekdays').checked = !!c.weekdaysOnly;
+  document.getElementById('cfgSendTime').value = c.sendTime || '18:00';
+  document.getElementById('cfgTimezone').value = c.timezone || '';
+  document.getElementById('cfgChatId').value = c.chatId || '';
+  document.getElementById('cfgWebhook').checked = !!c.webhookEnabled;
+  document.getElementById('cfgSubMode').value = c.subItemMode || 'all';
+
+  document.getElementById('reportHeading').value = c.heading || '';
+  document.getElementById('reportIncludeDone').checked = !!c.includeDone;
+
+  renderHealth();
+}
+
+function renderHealth() {
+  var h = state.health || {};
+  var items = [
+    { ok: h.hasToken, good: 'Bot token set', bad: 'No bot token — add TG_BOT_TOKEN in Vercel' },
+    { ok: h.hasChatId, good: 'Chat ID set', bad: 'No chat ID — the send will fail' },
+    { ok: !!h.storage, good: 'Database connected (' + (h.storage || '') + ')', bad: 'No database connected' }
+  ];
+
+  document.getElementById('health').innerHTML = items.map(function (i) {
+    return '<span class="chip ' + (i.ok ? '' : 'red') + '">' + (i.ok ? '✓ ' : '! ') + escapeHtml(i.ok ? i.good : i.bad) + '</span>';
+  }).join('');
+
+  var lines = [];
+  lines.push(state.config.lastSent ? 'Last confirmed send: ' + state.config.lastSent : 'No report has been sent yet.');
+  if (h.cronExpression) {
+    lines.push('Schedule line for vercel.json: <code>"schedule": "' + escapeHtml(h.cronExpression) + '"</code>');
+  }
+  if (state.scheduleNote) lines.push('<strong>' + escapeHtml(state.scheduleNote) + '</strong>');
+  lines.push('<button class="btn small" onclick="forgetKey(); location.reload();">Sign out of this device</button>');
+
+  document.getElementById('lastSentLine').innerHTML = lines.join('<br>');
+}
+
+function saveSettings() {
+  var patch = {
+    enabled: document.getElementById('cfgEnabled').checked,
+    weekdaysOnly: document.getElementById('cfgWeekdays').checked,
+    sendTime: document.getElementById('cfgSendTime').value,
+    timezone: document.getElementById('cfgTimezone').value,
+    chatId: document.getElementById('cfgChatId').value,
+    webhookEnabled: document.getElementById('cfgWebhook').checked,
+    subItemMode: document.getElementById('cfgSubMode').value,
+    heading: document.getElementById('reportHeading').value,
+    includeDone: document.getElementById('reportIncludeDone').checked
+  };
+
+  saving('Saving settings…', 'apiSaveConfig', [patch]).then(function (result) {
+    state.config = result.config;
+    if (result.cronExpression) state.health.cronExpression = result.cronExpression;
+    // Only nag about redeploying when the time actually stopped matching.
+    state.scheduleNote = (result.cronExpression && result.cronExpression !== state.health.deployedCron)
+      ? result.scheduleNote : '';
+    fillSettings();
+    showSave('Saved', 'ok');
+  });
+}
+
+function refreshLog() {
+  callServer('apiGetLog', [10]).then(function (rows) {
+    state.log = rows;
+    renderLog();
+  }).catch(function () { /* the log is informational; a failure here is not worth a banner */ });
+}
+
+function renderLog() {
+  var host = document.getElementById('log');
+  if (!state.log.length) {
+    host.innerHTML = '<div class="hint">Nothing logged yet. The first entry appears after the first send.</div>';
+    return;
+  }
+
+  host.innerHTML = state.log.map(function (r) {
+    var cls = r.outcome === 'success' || r.outcome === 'manual' ? 'ok-text'
+      : (r.outcome.indexOf('fail') !== -1 || r.outcome.indexOf('error') !== -1 ? 'bad-text' : 'warn-text');
+    return '<div class="log-row"><span class="log-when">' + escapeHtml(r.timestamp) + '</span>' +
+      '<span class="log-what"><span class="' + cls + '">' + escapeHtml(r.outcome) + '</span> — ' + escapeHtml(r.detail) + '</span></div>';
+  }).join('');
+}
+
+function runImport() {
+  var text = document.getElementById('importText').value.trim();
+  var mode = document.getElementById('importMode').value;
+  var out = document.getElementById('importResult');
+
+  if (!text) { out.textContent = 'Paste your JSON backup into the box first.'; return; }
+  if (mode === 'replace' && !window.confirm('Replace mode clears every task in the sheet first. Continue?')) return;
+
+  saving('Importing…', 'apiImportJson', [text, mode]).then(function (result) {
+    out.innerHTML = 'Imported ' + result.imported + ' task(s), skipped ' + result.skipped +
+      ', with ' + result.historyRows + ' history row(s). Total now: ' + result.totalNow + '.' +
+      (result.problems.length ? '<br>' + result.problems.map(escapeHtml).join('<br>') : '');
+    document.getElementById('importText').value = '';
+    reloadAll();
+  }).catch(function (err) {
+    out.textContent = err.message;
+  });
+}
+
+function runExport() {
+  saving('Building export…', 'apiExportJson', []).then(function (json) {
+    document.getElementById('importText').value = json;
+    document.getElementById('importResult').textContent =
+      'Your full backup is in the box above — select it all and copy it somewhere safe.';
+  });
+}
+
+// ===========================================================================
+// Tabs, keyboard, boot
+// ===========================================================================
+
+function showTab(name) {
+  ['tasks', 'report', 'settings'].forEach(function (n) {
+    document.getElementById('panel-' + n).classList.toggle('on', n === name);
+    document.getElementById('tab-' + n).classList.toggle('on', n === name);
+  });
+  if (name === 'report') refreshPreview();
+  if (name === 'settings') refreshLog();
+}
+
+document.addEventListener('keydown', function (e) {
+  var inField = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+
+  if (e.key === 'Escape') {
+    if (document.getElementById('backdrop').classList.contains('on')) closeEditor();
+    else if (inField) document.activeElement.blur();
+    return;
+  }
+
+  if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
+
+  if (e.key === 'n') {
+    e.preventDefault();
+    showTab('tasks');
+    document.getElementById('quickTitle').focus();
+  } else if (e.key === '/') {
+    e.preventDefault();
+    showTab('tasks');
+    document.getElementById('search').focus();
+  }
+});
+
+document.getElementById('quickTitle').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') { e.preventDefault(); quickAdd(); }
+});
+document.getElementById('quickDate').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') { e.preventDefault(); quickAdd(); }
+});
+
+function applyBoot(data) {
+  state.tasks = data.tasks || [];
+  state.config = data.config || {};
+  state.health = data.health || {};
+  state.log = data.log || [];
+  state.today = data.today;
+
+  document.getElementById('todayLabel').textContent = data.todayLabel + ' · ' + data.timezone;
+  fillSettings();
+  renderLog();
+  render();
+}
+
+
+// ---------------------------------------------------------------------------
+// Setup jobs that had no home once the Apps Script editor went away.
+// ---------------------------------------------------------------------------
+
+function findChatId() {
+  var out = document.getElementById('telegramTools');
+  out.textContent = 'Looking…';
+
+  callServer('apiFindChatId', []).then(function (result) {
+    if (!result.chats.length) { out.textContent = result.note; return; }
+
+    out.innerHTML = result.note + '<br>' + result.chats.map(function (c) {
+      return '<button class="btn small" style="margin-top:6px" onclick="useChatId(\'' + c.id + '\')">Use ' +
+        escapeHtml(c.id) + (c.name ? ' — ' + escapeHtml(c.name) : '') + '</button>';
+    }).join(' ');
+  }).catch(function (err) {
+    out.textContent = err.message;
+  });
+}
+
+function useChatId(id) {
+  document.getElementById('cfgChatId').value = id;
+  document.getElementById('telegramTools').textContent = 'Filled in. Press Save settings to keep it.';
+}
+
+function setupBotCommands() {
+  var out = document.getElementById('telegramTools');
+  out.textContent = 'Registering…';
+
+  callServer('apiSetupWebhook', []).then(function (result) {
+    out.textContent = 'Done. ' + result.note;
+  }).catch(function (err) {
+    out.textContent = err.message;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Login. The Apps Script build was protected by a Google sign-in; a Vercel URL
+// is public, so the password is the only thing standing in front of your task
+// list. It is kept in this browser so you type it once per device, and sent in
+// a header rather than the URL so it stays out of history and server logs.
+// ---------------------------------------------------------------------------
+var KEY_NAME = 'dwt-key';
+
+function rememberKey(key) {
+  APP_KEY = key;
+  try { localStorage.setItem(KEY_NAME, key); } catch (e) { /* private browsing */ }
+}
+
+function forgetKey() {
+  APP_KEY = null;
+  try { localStorage.removeItem(KEY_NAME); } catch (e) {}
+}
+
+function showLogin(message) {
+  document.getElementById('login').classList.add('on');
+  document.getElementById('loginError').textContent = message || '';
+  document.getElementById('loginInput').focus();
+}
+
+function hideLogin() {
+  document.getElementById('login').classList.remove('on');
+}
+
+function submitLogin() {
+  var input = document.getElementById('loginInput');
+  var value = input.value.trim();
+  if (!value) { input.focus(); return; }
+
+  var button = document.getElementById('loginButton');
+  button.disabled = true;
+  document.getElementById('loginError').textContent = '';
+
+  APP_KEY = value;
+  callServer('apiBootstrap', []).then(function (data) {
+    rememberKey(value);
+    button.disabled = false;
+    input.value = '';
+    hideLogin();
+    applyBoot(data);
+  }).catch(function (err) {
+    button.disabled = false;
+    APP_KEY = null;
+    showLogin(err.message);
+  });
+}
+
+function reloadAll() {
+  return callServer('apiBootstrap', []).then(applyBoot).catch(function (err) {
+    showSave(err.message, 'error');
+    throw err;
+  });
+}
+
+document.getElementById('loginInput').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') { e.preventDefault(); submitLogin(); }
+});
+
+(function start() {
+  var saved = null;
+  try { saved = localStorage.getItem(KEY_NAME); } catch (e) {}
+
+  if (!saved) { showLogin(''); return; }
+
+  APP_KEY = saved;
+  callServer('apiBootstrap', []).then(function (data) {
+    hideLogin();
+    applyBoot(data);
+  }).catch(function (err) {
+    showLogin(err.message === 'Wrong password.' ? 'That password no longer works. Enter it again.' : err.message);
+  });
+})();
+</script>
